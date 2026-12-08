@@ -1,8 +1,16 @@
 # GitMark derived search index — regenerated from md via `gitmark index`
 .gitmark/
 
+# GitMark derived HTML overview/graph — regenerated via `gitmark map`
+docs-map.html
+*-map.html
+
 # Python bytecode
 __pycache__/
 *.pyc
 
 .DS_Store
+
+# private per-project QA sets + bench results
+bench/local/
+bench/results/
