@@ -15,6 +15,7 @@ built on top of it.
 
 ```
 .claude-plugin/        marketplace.json + plugin.json (the gitmark plugin manifest)
+.qwen/skills/          the same skills for Qwen Code's native skill system
 commands/              slash commands: /kb /kb-map /doc /onto-doc /ship
 skills/
   kb-search/           the gitmark CLI engine (gitmark.py) + SKILL.md
@@ -29,6 +30,7 @@ docs/                  the knowledge base itself (this is the KB)
 - **The model** → [docs/ontology.md](docs/ontology.md) — how docs are typed & linked
 - **How it fits together** → [docs/reference/architecture.md](docs/reference/architecture.md)
 - **Commands** → [docs/reference/commands.md](docs/reference/commands.md)
+- **Qwen Code setup** → [docs/usage/qwen-code.md](docs/usage/qwen-code.md)
 
 ## Principle
 
