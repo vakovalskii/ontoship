@@ -80,13 +80,14 @@ No layer underneath needs a database, a schema or embeddings.
 | `version` | — |
 
 OntoShip ships the **`gitmark`** plugin (KB + dev-flow) as a Claude Code marketplace:
-three skills and five commands.
+four skills and five commands.
 
 | skill | what |
 |---|---|
 | `kb-search` | search the KB (FTS5) instead of grepping blind |
 | `kb-curate` | light ontology rules when adding/editing docs (types, frontmatter, typed links) |
 | `dev-flow` | the spec-driven loop to ship a feature: research → tasks → goal → **spec (md via `kb-curate`)** → isolated **git worktree** → implement → tests → independent review → dev-tests → prod-tests → ship (MR → `dev` → `main`). Feature to prod in ~40 min – 2 h. |
+| `dev-loop` | the counter-position: one strong model, one human, the whole way — recon → talk → plan (saved to md) → loop → ship & verify. Deliberately NOT spec-driven and NOT an agent swarm. |
 
 | command | what |
 |---|---|
