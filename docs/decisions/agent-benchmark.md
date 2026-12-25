@@ -40,7 +40,7 @@ prepared four different ways, and compare what it spends.
 |---|---|---|
 | **A** `bare` | code only, docs removed | the floor |
 | **B** `docs` | the same markdown, no gitmark — agent greps it | value of *writing docs at all* |
-| **C** `indexed` | docs + `gitmark search` | **value of the index** |
+| **C** `indexed` | docs + `gitmark search`, frontmatter and `docs/ontology.md` removed | **value of the index** |
 | **D** `onto` | docs + gitmark + ontology, lint-clean | **value of the ontology** |
 
 Two arms would be dishonest. "Repo with our product beats bare repo" is a claim

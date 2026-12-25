@@ -81,7 +81,7 @@ The same repo, prepared four ways:
 |---|---|---|
 | `A` | code only, docs removed | the floor |
 | `B` | the same markdown, no gitmark | value of writing docs at all |
-| `C` | docs + `gitmark search` | **value of the index** |
+| `C` | docs + `gitmark search`, frontmatter and `docs/ontology.md` removed | **value of the index** |
 | `D` | docs + gitmark + ontology, lint-clean | **value of the ontology** |
 
 The comparisons that matter are **B→C** and **C→D**. A→D only proves documented beats
@@ -104,6 +104,15 @@ python3 bench/agentbench.py ... --dry-run    # print the commands, spend nothing
 Per arm, median over `--runs`: success rate, total tokens, uncached input tokens, tool
 calls, turns, cost, and **`first_hit_tokens`** — tokens burned before the agent first
 touches the right file. That last one is the cold-start/onboarding number.
+
+**How C differs from D.** Both get the index. In `C` the YAML frontmatter is stripped from
+every markdown file and `docs/ontology.md` is removed before indexing, so the text is the
+same and only the typed layer is gone. Without that the two arms are one tree and C→D
+measures run-to-run noise.
+
+**Grading is strict.** A run succeeds only when the last `ANSWER:` line names exactly one
+path and it is a gold path. No `ANSWER:` line, or a line listing several candidates, is a
+failure.
 
 **Read success and tokens together.** An agent that gives up early is cheap; a token
 saving with a success drop is a regression.

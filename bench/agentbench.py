@@ -32,7 +32,9 @@ Usage:
                   --arm B --arm C --runs 5 --json bench/results/agent.json
     agentbench.py ... --dry-run          # print the commands, spend nothing
 
-Nothing here talks to the network itself; it shells out to the agent CLI.
+With `--provider claude` it shells out to the agent CLI and opens no socket of its own.
+With `--provider openai` it calls the endpoint you name in `--base-url` — the only
+network code in this repository, and it lives here, not in gitmark.
 """
 from __future__ import annotations
 
@@ -64,8 +66,11 @@ ARMS: dict[str, dict] = {
     },
     "C": {
         "label": "docs + gitmark",
-        "strip": [],
+        "strip": ["docs/ontology.md"],
         "gitmark": True,
+        # Same text, same index, no typed layer: frontmatter is removed before
+        # indexing. Without this C and D are the same tree and C→D measures noise.
+        "strip_frontmatter": True,
     },
     "D": {
         "label": "docs + gitmark + ontology",
@@ -135,6 +140,9 @@ def prepare(repo: Path, arm: str, scratch: Path, gitmark: Path | None, args_mirr
         elif p.exists():
             p.unlink()
 
+    if spec.get("strip_frontmatter"):
+        strip_frontmatter(dst)
+
     if spec["gitmark"]:
         if gitmark is None:
             raise SystemExit(f"arm {arm} needs --gitmark pointing at gitmark.py")
@@ -150,6 +158,27 @@ def prepare(repo: Path, arm: str, scratch: Path, gitmark: Path | None, args_mirr
                 print(f"  ! arm {arm}: lint is not clean — the ontology arm is "
                       f"measuring a KB with debt:\n{r.stdout[-800:]}", file=sys.stderr)
     return dst
+
+
+FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*\r?\n", re.S)
+
+
+def strip_frontmatter(root: Path) -> int:
+    """Remove the leading YAML block from every markdown file under root.
+    Returns how many files changed."""
+    n = 0
+    for p in root.rglob("*.md"):
+        if ".git" in p.relative_to(root).parts or not p.is_file():
+            continue
+        try:
+            text = p.read_text("utf-8")
+        except (OSError, UnicodeError):
+            continue
+        new = FRONTMATTER_RE.sub("", text, count=1)
+        if new != text:
+            p.write_text(new, "utf-8")
+            n += 1
+    return n
 
 
 # ─────────────────────────── one agent run ───────────────────────────
@@ -176,6 +205,7 @@ def parse_stream(lines, gold: list[str]) -> dict:
            "tool_calls": 0, "turns": 0, "cost": None, "error": False,
            "text": "", "first_hit_tokens": None}
     seen_tokens = 0
+    counted = set()
 
     for raw in lines:
         raw = raw.strip()
@@ -189,7 +219,14 @@ def parse_stream(lines, gold: list[str]) -> dict:
         if ev.get("type") == "assistant":
             msg = ev.get("message", {})
             u = msg.get("usage") or {}
-            seen_tokens += (u.get("input_tokens", 0) + u.get("output_tokens", 0))
+            # One message arrives as several events (one per content block), each
+            # repeating the same usage: count it once. Cached input is included so
+            # the number is on the same scale as tokens_total.
+            if msg.get("id") not in counted:
+                counted.add(msg.get("id"))
+                seen_tokens += sum(u.get(k) or 0 for k in (
+                    "input_tokens", "output_tokens",
+                    "cache_read_input_tokens", "cache_creation_input_tokens"))
             for blk in msg.get("content", []):
                 if blk.get("type") == "tool_use":
                     out["tool_calls"] += 1
@@ -257,6 +294,17 @@ def _safe(root: Path, rel: str) -> Path | None:
         return None
 
 
+HIDDEN = {".git", ".gitmark", "__pycache__", "node_modules"}
+
+
+def _visible(root: Path, pattern: str):
+    """Files matching the glob, minus VCS and index internals: a `**/*` that
+    returns sixty paths under .git/ tells the model nothing about the repo."""
+    for x in root.glob(pattern):
+        if x.is_file() and not HIDDEN.intersection(x.relative_to(root).parts):
+            yield x
+
+
 def exec_tool(name: str, a: dict, root: Path) -> str:
     try:
         if name == "read_file":
@@ -268,15 +316,13 @@ def exec_tool(name: str, a: dict, root: Path) -> str:
 
         if name == "list_files":
             hits = sorted(x.relative_to(root).as_posix()
-                          for x in root.glob(a.get("glob", "**/*")) if x.is_file())
+                          for x in _visible(root, a.get("glob") or "**/*"))
             return "\n".join(hits[:MAX_TOOL_HITS]) or "no matches"
 
         if name == "grep":
             rx = re.compile(a["pattern"], re.I)
             out = []
-            for f in root.glob(a.get("glob") or "**/*"):
-                if not f.is_file() or ".git/" in f.as_posix():
-                    continue
+            for f in _visible(root, a.get("glob") or "**/*"):
                 try:
                     for i, ln in enumerate(f.read_text("utf-8", "replace").splitlines(), 1):
                         if rx.search(ln):
@@ -322,7 +368,11 @@ def openai_chat(args, messages: list, tools: list) -> dict:
             last = e
             if e.code not in (408, 409, 429, 500, 502, 503, 504):
                 raise
-            wait = float(e.headers.get("Retry-After") or 0) or min(2 ** attempt, 30)
+            try:
+                wait = float(e.headers.get("Retry-After") or 0)
+            except ValueError:                               # an HTTP date, not seconds
+                wait = 0
+            wait = wait or min(2 ** attempt, 30)
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as e:
             last = e
             wait = min(2 ** attempt, 30)
@@ -388,11 +438,20 @@ def run_openai_task(task: dict, root: Path, arm: str, args) -> dict:
 
 
 def graded(res: dict, gold: list[str]) -> bool:
+    """True when the last ANSWER: line names one path and it is a gold path.
+
+    No ANSWER: line is a failure, and so is a line listing several candidates:
+    an agent that names five files has not located the answer, and counting it
+    would reward the arm that hedges most."""
     if res["error"]:
         return False
-    m = ANSWER_RE.search(res["text"] or "")
-    claimed = (m.group(1) if m else res["text"] or "").strip().strip("`'\" ")
-    return any(claimed.endswith(g) or g in claimed for g in gold)
+    found = ANSWER_RE.findall(res["text"] or "")
+    if not found:
+        return False
+    claimed = found[-1].strip().strip("`'\"*. ").lstrip("./")
+    if len(claimed.split()) != 1:
+        return False
+    return any(claimed == g or claimed.endswith("/" + g) for g in gold)
 
 
 def run_task(task: dict, root: Path, arm: str, args) -> dict:
@@ -410,9 +469,14 @@ def run_task(task: dict, root: Path, arm: str, args) -> dict:
             print("    " + " ".join(repr(c) if " " in c else c for c in cmd))
             return {"dry_run": True}
         t0 = time.perf_counter()
-        p = subprocess.run(cmd, cwd=root, capture_output=True, text=True,
-                           timeout=args.timeout)
-        res = parse_stream(p.stdout.splitlines(), gold)
+        try:
+            p = subprocess.run(cmd, cwd=root, capture_output=True, text=True,
+                               timeout=args.timeout)
+            res = parse_stream(p.stdout.splitlines(), gold)
+        except subprocess.TimeoutExpired as e:
+            partial = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            res = parse_stream(partial.splitlines(), gold)
+            res["error"], res["stop"] = True, "timeout"
     res["seconds"] = round(time.perf_counter() - t0, 2)
     res["ok"] = graded(res, gold)
     res["id"] = task["id"]
@@ -446,6 +510,7 @@ def summarize(rows: list[dict]) -> dict:
         "tokens_measured": all(r.get("usage_reported", True) for r in done),
         "hit_max_turns": sum(r.get("stop") == "max_turns" for r in done),
         "api_errors": sum(r.get("stop") == "api_error" for r in done),
+        "timeouts": sum(r.get("stop") == "timeout" for r in done),
     }
 
 
@@ -468,6 +533,8 @@ def print_table(res: dict):
                   f"estimates (4 bytes/token), not counts.")
         if s and s.get("hit_max_turns"):
             print(f"! arm {arm}: {s['hit_max_turns']} run(s) hit --max-turns (counted as failures)")
+        if s and s.get("timeouts"):
+            print(f"! arm {arm}: {s['timeouts']} run(s) hit --timeout (counted as failures)")
         if s and s.get("api_errors"):
             print(f"! arm {arm}: {s['api_errors']} run(s) failed with an API error")
 
@@ -480,6 +547,18 @@ def load_qa(path: Path) -> list[dict]:
         if line and not line.startswith("#"):
             tasks.append(json.loads(line))
     return tasks
+
+
+def save(out: dict, pending: list, args):
+    """Write everything finished so far. `pending` are rows of the arm still running."""
+    if not args.json:
+        return
+    p = Path(args.json)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(dict(out, rows=out["rows"] + pending), ensure_ascii=False, indent=2),
+                   encoding="utf-8")
+    os.replace(tmp, p)
 
 
 def main(argv=None):
@@ -562,16 +641,15 @@ def main(argv=None):
                         rows.append(r)
                         if args.dry_run:
                             break
+                        save(out, rows, args)       # hours of runs must survive a crash
             out["rows"] += rows
             out["arms"][arm] = summarize(rows)
 
     if not args.dry_run:
         print_table(out)
     if args.json:
-        p = Path(args.json)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"\n→ {p}")
+        save(out, [], args)
+        print(f"\n→ {args.json}")
     return 0
 
 
