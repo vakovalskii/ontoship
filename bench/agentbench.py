@@ -88,7 +88,7 @@ ANSWER_RE = re.compile(r"ANSWER:\s*(.+)", re.IGNORECASE)
 
 
 # ─────────────────────────── repo preparation ───────────────────────────
-def prepare(repo: Path, arm: str, scratch: Path, gitmark: Path | None) -> Path:
+def prepare(repo: Path, arm: str, scratch: Path, gitmark: Path | None, args_mirror=None) -> Path:
     """Copy the repo into a scratch dir and strip it down to the arm's shape.
 
     Always works on a copy: arms mutate the tree (and C/D build an index), so
@@ -98,8 +98,34 @@ def prepare(repo: Path, arm: str, scratch: Path, gitmark: Path | None) -> Path:
     dst = scratch / f"arm-{arm}"
     if dst.exists():
         shutil.rmtree(dst)
-    shutil.copytree(repo, dst, symlinks=True,
-                    ignore=shutil.ignore_patterns(".gitmark", "__pycache__", "node_modules"))
+
+    if getattr(args_mirror, "mirror_md", False):
+        # Markdown-only mirror. Real repos run to gigabytes; copying one per arm
+        # per repo is unworkable, and for `locate` tasks the gold is always a doc.
+        # Mirrored into a fresh git repo so gitmark's `git ls-files` path is the
+        # one actually under test. Note this makes arm A "no docs AND no code".
+        dst.mkdir(parents=True)
+        r = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "--", "*.md"],
+                           capture_output=True, timeout=120)
+        rels = [x for x in r.stdout.decode("utf-8", "replace").split("\0") if x]
+        if not rels:
+            rels = [p.relative_to(repo).as_posix() for p in repo.rglob("*.md")
+                    if ".git/" not in p.as_posix()]
+        for rel in rels:
+            tgt = dst / rel
+            tgt.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(repo / rel, tgt)
+            except OSError:
+                continue
+        for extra in (".gitignore", ".gitmarkignore"):
+            if (repo / extra).is_file():
+                shutil.copy2(repo / extra, dst / extra)
+        subprocess.run(["git", "init", "-q"], cwd=dst, capture_output=True, timeout=120)
+        subprocess.run(["git", "add", "-A"], cwd=dst, capture_output=True, timeout=300)
+    else:
+        shutil.copytree(repo, dst, symlinks=True,
+                        ignore=shutil.ignore_patterns(".gitmark", "__pycache__", "node_modules"))
 
     for rel in spec["strip"]:
         p = dst / rel
@@ -461,6 +487,8 @@ def main(argv=None):
                     help="keep the operator's ~/.claude out of the measurement; '' to disable")
     ap.add_argument("--yolo", action="store_true",
                     help="--dangerously-skip-permissions; arms are disposable copies")
+    ap.add_argument("--mirror-md", action="store_true",
+                    help="mirror only tracked *.md into each arm instead of the whole repo; real repos are gigabytes and the gold for `locate` is always a doc")
     ap.add_argument("--dry-run", action="store_true", help="print commands, spend nothing")
     ap.add_argument("--json", help="write per-run results here")
     args = ap.parse_args(argv)
@@ -501,7 +529,7 @@ def main(argv=None):
                     tasks = tasks[:args.limit]
                 print(f"[{arm}] {name}: {len(tasks)} tasks × {args.runs} runs "
                       f"— {ARMS[arm]['label']}")
-                root = prepare(repo, arm, scratch, gitmark)
+                root = prepare(repo, arm, scratch, gitmark, args)
                 for t in tasks:
                     for _ in range(args.runs):
                         r = run_task(t, root, arm, args)
