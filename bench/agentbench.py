@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import shutil
 import statistics
@@ -298,14 +299,36 @@ def exec_tool(name: str, a: dict, root: Path) -> str:
 
 
 def openai_chat(args, messages: list, tools: list) -> dict:
+    """One chat turn, with retries.
+
+    Transient resets and 429s are the endpoint's problem, not the knowledge
+    base's. Without retries they land in the results as agent failures and
+    quietly corrupt the comparison — a dead session looks cheap, so the arm
+    that got unlucky appears to spend fewer tokens.
+    """
+    import urllib.error
     import urllib.request
     body = json.dumps({"model": args.model, "messages": messages, "tools": tools,
                        "temperature": 0, "stream": False}, ensure_ascii=False).encode()
-    req = urllib.request.Request(
-        args.base_url.rstrip("/") + "/chat/completions", data=body,
-        headers={"Authorization": f"Bearer {args._key}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=args.timeout) as r:
-        return json.loads(r.read().decode())
+    url = args.base_url.rstrip("/") + "/chat/completions"
+    last = None
+    for attempt in range(args.retries + 1):
+        req = urllib.request.Request(url, data=body, headers={
+            "Authorization": f"Bearer {args._key}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=args.timeout) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code not in (408, 409, 429, 500, 502, 503, 504):
+                raise
+            wait = float(e.headers.get("Retry-After") or 0) or min(2 ** attempt, 30)
+        except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as e:
+            last = e
+            wait = min(2 ** attempt, 30)
+        if attempt < args.retries:
+            time.sleep(wait + random.random())
+    raise last
 
 
 def run_openai_task(task: dict, root: Path, arm: str, args) -> dict:
@@ -482,6 +505,8 @@ def main(argv=None):
     ap.add_argument("--model", default="claude-opus-5-5",
                     help="pin the full version, not an alias, or the numbers age badly")
     ap.add_argument("--max-turns", type=int, default=25)
+    ap.add_argument("--retries", type=int, default=4,
+                    help="retries per chat turn on reset/429/5xx; without these a transient reset is recorded as an agent failure and skews the arm")
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--setting-sources", default="project",
                     help="keep the operator's ~/.claude out of the measurement; '' to disable")
