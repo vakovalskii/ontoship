@@ -1,4 +1,15 @@
-# kbbench — retrieval benchmark for markdown KBs
+# Benchmarks
+
+Two of them, one level apart:
+
+| harness | question | unit |
+|---|---|---|
+| [`kbbench.py`](#kbbench--retrieval) | does the engine rank the right doc first? | hit@1, MRR |
+| [`agentbench.py`](#agentbench--what-it-costs-an-agent) | does the KB make a cold agent cheaper? | tokens |
+
+---
+
+# kbbench — retrieval
 
 Answers one question with numbers: **given a question, does the engine put the doc that
 answers it at the top?** Used to compare gitmark versions against each other and against
@@ -53,3 +64,72 @@ ranking weights can be grid-searched without editing code. Split questions into 
 ## Results so far
 
 See [docs/decisions/okf-alignment.md](../docs/decisions/okf-alignment.md).
+
+---
+
+# agentbench — what it costs an agent
+
+kbbench measures a ranking function. Nobody adopts a ranking function. This one asks the
+question teams actually ask: **a new agent is dropped into the repo cold — does the KB
+make it cheaper, and did building the KB pay for itself?** The unit is tokens.
+
+## Arms
+
+The same repo, prepared four ways:
+
+| arm | repo contains | isolates |
+|---|---|---|
+| `A` | code only, docs removed | the floor |
+| `B` | the same markdown, no gitmark | value of writing docs at all |
+| `C` | docs + `gitmark search`, frontmatter and `docs/ontology.md` removed | **value of the index** |
+| `D` | docs + gitmark + ontology, lint-clean | **value of the ontology** |
+
+The comparisons that matter are **B→C** and **C→D**. A→D only proves documented beats
+undocumented, which nobody disputes. In `A` and `B` the agent keeps Read/Glob/Grep — a
+crippled baseline would make every number worthless.
+
+## Run
+
+QA sets are the kbbench ones, unchanged — same gold, new unit:
+
+```bash
+python3 bench/agentbench.py \
+  --repo acme=~/src/acme --qa acme=bench/local/acme.jsonl \
+  --arm B --arm C --runs 5 \
+  --json bench/results/agent.json
+
+python3 bench/agentbench.py ... --dry-run    # print the commands, spend nothing
+```
+
+Per arm, median over `--runs`: success rate, total tokens, uncached input tokens, tool
+calls, turns, cost, and **`first_hit_tokens`** — tokens burned before the agent first
+touches the right file. That last one is the cold-start/onboarding number.
+
+**How C differs from D.** Both get the index. In `C` the YAML frontmatter is stripped from
+every markdown file and `docs/ontology.md` is removed before indexing, so the text is the
+same and only the typed layer is gone. Without that the two arms are one tree and C→D
+measures run-to-run noise.
+
+**Grading is strict.** A run succeeds only when the last `ANSWER:` line names exactly one
+path and it is a gold path. No `ANSWER:` line, or a line listing several candidates, is a
+failure.
+
+**Read success and tokens together.** An agent that gives up early is cheap; a token
+saving with a success drop is a regression.
+
+## Rules that keep it honest
+
+- `--setting-sources project` — otherwise you measure your own `~/.claude`, not the repo.
+- `--model` takes a full version string, never an alias.
+- `--runs 5` and medians: agents are non-deterministic, one run is an anecdote.
+- Uncached input is its own column; prompt caching makes any second run look cheap.
+- Arms are built in a scratch copy — the source repo is never touched.
+- Questions must be written **from the code**, not from the docs, or you are measuring how
+  well the KB was fitted to the questions.
+- Report the cost of building the KB (`/onto-doc`) as its own line, and derive the
+  break-even: "pays for itself on the Nth question".
+
+Design, threats to validity and what is still unimplemented (`answer`, `act` task kinds):
+[docs/decisions/agent-benchmark.md](../docs/decisions/agent-benchmark.md).
+
+**No results yet** — the harness landed, the run has not happened.

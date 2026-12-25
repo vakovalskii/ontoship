@@ -16,3 +16,4 @@ re-argued.
 |---|---|
 | [ontoship-positioning.md](ontoship-positioning.md) | What OntoShip is for: team experience-transfer for AI-agent dev (not OSS-for-stars, not search engine) |
 | [okf-alignment.md](okf-alignment.md) | OKF-compatible frontmatter (description, trust, stale_after), indexed frontmatter, and the retrieval benchmark that measured gitmark 0.2 |
+| [agent-benchmark.md](agent-benchmark.md) | Measure the KB in tokens an agent spends: the four-arm agentbench design (bare/docs/indexed/onto), cold-start cost and amortisation |
