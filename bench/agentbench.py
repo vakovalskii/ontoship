@@ -189,6 +189,155 @@ def parse_stream(lines, gold: list[str]) -> dict:
     return out
 
 
+# ─────────────────── OpenAI-compatible provider ───────────────────
+# The Claude CLI speaks the Anthropic Messages API. Endpoints like
+# api.neuraldeep.ru are OpenAI-compatible, so for those we drive the loop
+# ourselves: same task, same grading, same token columns — only the transport
+# and the tool implementations differ. stdlib only, like the rest of the repo.
+TOOLS_BASE = [
+    {"type": "function", "function": {
+        "name": "read_file", "description": "Read a UTF-8 text file from the repo.",
+        "parameters": {"type": "object", "required": ["path"], "properties": {
+            "path": {"type": "string", "description": "repo-relative path"},
+            "limit": {"type": "integer", "description": "max lines (default 200)"}}}}},
+    {"type": "function", "function": {
+        "name": "list_files", "description": "List repo-relative paths matching a glob, e.g. '**/*.md'.",
+        "parameters": {"type": "object", "required": ["glob"], "properties": {
+            "glob": {"type": "string"}}}}},
+    {"type": "function", "function": {
+        "name": "grep", "description": "Search file contents with a regular expression. Returns path:line matches.",
+        "parameters": {"type": "object", "required": ["pattern"], "properties": {
+            "pattern": {"type": "string"},
+            "glob": {"type": "string", "description": "restrict to paths matching this glob"}}}}},
+]
+TOOL_GITMARK = {"type": "function", "function": {
+    "name": "gitmark_search",
+    "description": "Full-text search over the project knowledge base (FTS5, bm25+trigram+fuzzy). "
+                   "Returns the best-matching docs. Prefer this over grep for questions about the project.",
+    "parameters": {"type": "object", "required": ["query"], "properties": {
+        "query": {"type": "string", "description": "concrete nouns work best, not full sentences"}}}}}
+
+TOOL_CAP = 6000          # chars returned to the model per tool call
+MAX_TOOL_HITS = 60
+
+
+def _safe(root: Path, rel: str) -> Path | None:
+    try:
+        p = (root / rel).resolve()
+        p.relative_to(root.resolve())
+        return p
+    except (ValueError, OSError):
+        return None
+
+
+def exec_tool(name: str, a: dict, root: Path) -> str:
+    try:
+        if name == "read_file":
+            p = _safe(root, a.get("path", ""))
+            if not p or not p.is_file():
+                return f"no such file: {a.get('path')}"
+            lines = p.read_text("utf-8", "replace").splitlines()[: int(a.get("limit") or 200)]
+            return "\n".join(lines)[:TOOL_CAP]
+
+        if name == "list_files":
+            hits = sorted(x.relative_to(root).as_posix()
+                          for x in root.glob(a.get("glob", "**/*")) if x.is_file())
+            return "\n".join(hits[:MAX_TOOL_HITS]) or "no matches"
+
+        if name == "grep":
+            rx = re.compile(a["pattern"], re.I)
+            out = []
+            for f in root.glob(a.get("glob") or "**/*"):
+                if not f.is_file() or ".git/" in f.as_posix():
+                    continue
+                try:
+                    for i, ln in enumerate(f.read_text("utf-8", "replace").splitlines(), 1):
+                        if rx.search(ln):
+                            out.append(f"{f.relative_to(root).as_posix()}:{i}: {ln.strip()[:160]}")
+                            if len(out) >= MAX_TOOL_HITS:
+                                raise StopIteration
+                except (OSError, UnicodeError):
+                    continue
+            return "\n".join(out) or "no matches"
+
+        if name == "gitmark_search":
+            r = subprocess.run([sys.executable, "gitmark.py", "search", a["query"], "-k", "8"],
+                               cwd=root, capture_output=True, text=True, timeout=120)
+            return (r.stdout or r.stderr)[:TOOL_CAP] or "no matches"
+    except StopIteration:
+        return "\n".join(out)
+    except Exception as e:                                   # noqa: BLE001 - tool errors go to the model
+        return f"tool error: {type(e).__name__}: {e}"
+    return f"unknown tool: {name}"
+
+
+def openai_chat(args, messages: list, tools: list) -> dict:
+    import urllib.request
+    body = json.dumps({"model": args.model, "messages": messages, "tools": tools,
+                       "temperature": 0, "stream": False}, ensure_ascii=False).encode()
+    req = urllib.request.Request(
+        args.base_url.rstrip("/") + "/chat/completions", data=body,
+        headers={"Authorization": f"Bearer {args._key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=args.timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def run_openai_task(task: dict, root: Path, arm: str, args) -> dict:
+    gold = task["gold"]
+    tools = list(TOOLS_BASE) + ([TOOL_GITMARK] if ARMS[arm]["gitmark"] else [])
+    messages = [{"role": "user", "content": PROMPT_LOCATE.format(q=task["q"])}]
+    res = {"input": 0, "output": 0, "cache_read": 0, "cache_creation": 0, "tool_calls": 0,
+           "turns": 0, "cost": None, "error": False, "text": "", "first_hit_tokens": None,
+           "usage_reported": True, "stop": "answered"}
+    seen = 0
+
+    for _ in range(args.max_turns):
+        try:
+            r = openai_chat(args, messages, tools)
+        except Exception as e:                                # noqa: BLE001
+            res["error"], res["text"], res["stop"] = True, f"{type(e).__name__}: {e}", "api_error"
+            break
+        res["turns"] += 1
+        u = r.get("usage") or {}
+        if u:
+            res["input"] += u.get("prompt_tokens", 0)
+            res["output"] += u.get("completion_tokens", 0)
+        else:
+            # The endpoint did not report usage; estimate so the run is not silently
+            # unmeasured, and mark the row so the table can say so.
+            res["usage_reported"] = False
+            res["input"] += len(json.dumps(messages, ensure_ascii=False)) // 4
+            res["output"] += len(json.dumps(r.get("choices", []), ensure_ascii=False)) // 4
+        seen = res["input"] + res["output"]
+
+        msg = (r.get("choices") or [{}])[0].get("message") or {}
+        messages.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")})
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            res["text"] = msg.get("content") or ""
+            break
+
+        for c in calls:
+            res["tool_calls"] += 1
+            fn = c.get("function", {})
+            try:
+                a = json.loads(fn.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                a = {}
+            if res["first_hit_tokens"] is None and any(
+                    g in json.dumps(a, ensure_ascii=False) for g in gold):
+                res["first_hit_tokens"] = seen
+            messages.append({"role": "tool", "tool_call_id": c.get("id"),
+                             "content": exec_tool(fn.get("name", ""), a, root)})
+    else:
+        res["stop"] = "max_turns"                             # a cap hit is a failure, not a cheap win
+        res["error"] = True
+
+    res["total"] = res["input"] + res["output"]
+    res["uncached_input"] = res["input"]
+    return res
+
+
 def graded(res: dict, gold: list[str]) -> bool:
     if res["error"]:
         return False
@@ -199,14 +348,22 @@ def graded(res: dict, gold: list[str]) -> bool:
 
 def run_task(task: dict, root: Path, arm: str, args) -> dict:
     gold = task["gold"]
-    cmd = agent_cmd(PROMPT_LOCATE.format(q=task["q"]), arm, args)
-    if args.dry_run:
-        print("    " + " ".join(repr(c) if " " in c else c for c in cmd))
-        return {"dry_run": True}
-    t0 = time.perf_counter()
-    p = subprocess.run(cmd, cwd=root, capture_output=True, text=True,
-                       timeout=args.timeout)
-    res = parse_stream(p.stdout.splitlines(), gold)
+    if args.provider == "openai":
+        if args.dry_run:
+            print(f"    POST {args.base_url.rstrip('/')}/chat/completions "
+                  f"model={args.model} arm={arm} q={task['q'][:60]!r}")
+            return {"dry_run": True}
+        t0 = time.perf_counter()
+        res = run_openai_task(task, root, arm, args)
+    else:
+        cmd = agent_cmd(PROMPT_LOCATE.format(q=task["q"]), arm, args)
+        if args.dry_run:
+            print("    " + " ".join(repr(c) if " " in c else c for c in cmd))
+            return {"dry_run": True}
+        t0 = time.perf_counter()
+        p = subprocess.run(cmd, cwd=root, capture_output=True, text=True,
+                           timeout=args.timeout)
+        res = parse_stream(p.stdout.splitlines(), gold)
     res["seconds"] = round(time.perf_counter() - t0, 2)
     res["ok"] = graded(res, gold)
     res["id"] = task["id"]
@@ -235,6 +392,11 @@ def summarize(rows: list[dict]) -> dict:
         "turns": med([r["turns"] for r in done]),
         "seconds": med([r["seconds"] for r in done]),
         "cost_usd": round(sum(r["cost"] or 0 for r in done), 4),
+        # False when the endpoint returned no `usage`, so the token columns are
+        # 4-bytes-per-token estimates rather than counts. Never hide this.
+        "tokens_measured": all(r.get("usage_reported", True) for r in done),
+        "hit_max_turns": sum(r.get("stop") == "max_turns" for r in done),
+        "api_errors": sum(r.get("stop") == "api_error" for r in done),
     }
 
 
@@ -251,6 +413,14 @@ def print_table(res: dict):
     print("\nmedian of --runs per task; success is the share of tasks whose gold "
           "file the agent named.\nSuccess and tokens must be read together: an "
           "agent that gives up is cheap.")
+    for arm, s in res["arms"].items():
+        if s and not s.get("tokens_measured", True):
+            print(f"! arm {arm}: the endpoint reported no `usage` — token columns are "
+                  f"estimates (4 bytes/token), not counts.")
+        if s and s.get("hit_max_turns"):
+            print(f"! arm {arm}: {s['hit_max_turns']} run(s) hit --max-turns (counted as failures)")
+        if s and s.get("api_errors"):
+            print(f"! arm {arm}: {s['api_errors']} run(s) failed with an API error")
 
 
 # ─────────────────────────── main ───────────────────────────
@@ -274,6 +444,14 @@ def main(argv=None):
     ap.add_argument("--runs", type=int, default=5,
                     help="runs per task; agents are non-deterministic, 1 run is an anecdote")
     ap.add_argument("--limit", type=int, default=0, help="first N tasks only (smoke runs)")
+    ap.add_argument("--provider", choices=["claude", "openai"], default="claude",
+                    help="claude: drive the Claude CLI. openai: any OpenAI-compatible "
+                         "endpoint (agentbench runs the tool loop itself)")
+    ap.add_argument("--base-url", default="https://api.neuraldeep.ru/v1",
+                    help="OpenAI-compatible base URL, used with --provider openai")
+    ap.add_argument("--api-key-file", default="~/.config/neuraldeep/key",
+                    help="file holding the API key; or set NEURALDEEP_API_KEY. "
+                         "Never pass the key as an argument — it lands in ps and shell history")
     ap.add_argument("--agent-cli", default="claude")
     ap.add_argument("--model", default="claude-opus-5-5",
                     help="pin the full version, not an alias, or the numbers age badly")
@@ -295,12 +473,21 @@ def main(argv=None):
     if missing:
         ap.error(f"no --qa for: {', '.join(sorted(missing))}")
     arms = args.arm or ["B", "C"]
+    args._key = ""
+    if args.provider == "openai" and not args.dry_run:
+        kf = Path(args.api_key_file).expanduser()
+        args._key = os.environ.get("NEURALDEEP_API_KEY", "") or (
+            kf.read_text().strip() if kf.is_file() else "")
+        if not args._key:
+            ap.error(f"no API key: set NEURALDEEP_API_KEY or put it in {kf}")
     gitmark = Path(args.gitmark).expanduser().resolve() if any(ARMS[a]["gitmark"] for a in arms) else None
     if gitmark and not gitmark.exists():
         ap.error(f"--gitmark not found: {gitmark}")
 
-    out = {"meta": {"model": args.model, "runs": args.runs, "arms": arms,
-                    "repos": list(repos), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+    out = {"meta": {"model": args.model, "provider": args.provider,
+                    "base_url": args.base_url if args.provider == "openai" else None,
+                    "runs": args.runs, "arms": arms, "repos": list(repos),
+                    "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
            "rows": [], "arms": {}}
 
     with tempfile.TemporaryDirectory(prefix="agentbench-") as tmp:
