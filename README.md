@@ -1,5 +1,11 @@
 # OntoShip
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Python 3.7+](https://img.shields.io/badge/python-3.7%2B-blue.svg)](#requirements)
+[![Dependencies: zero](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](#requirements)
+[![Network calls: zero](https://img.shields.io/badge/network%20calls-0-brightgreen.svg)](#privacy-and-what-leaves-your-machine)
+[![hit@1 0.69](https://img.shields.io/badge/hit%401-0.69%20vs%20grep%200.30-blue.svg)](#benchmark)
+
 > **A project knowledge base is just `markdown` + a `README` index + `git`.** Search, the
 > link graph and the checks are all built from those files.
 
@@ -141,9 +147,49 @@ python3 skills/kb-search/gitmark.py search "auth flow"
 python3 skills/kb-search/gitmark.py map -o docs-map.html && open docs-map.html
 ```
 
-Pure `python3` (≥3.7) with SQLite **FTS5**. The **trigram** tokenizer (SQLite ≥ 3.34) adds
-fuzzy, substring and non-Latin matching; it is detected automatically, and search still
-works without it. Add `.gitmark/` to `.gitignore`, it's a build artifact.
+Add `.gitmark/` to `.gitignore`, it's a build artifact.
+
+### Requirements
+
+| what | version | why | if missing |
+|---|---|---|---|
+| `python3` | ≥ 3.7 | the whole CLI | hard requirement |
+| SQLite **FTS5** | any build with FTS5 | the search index | hard requirement, see [Troubleshooting](#troubleshooting) |
+| SQLite **trigram** | ≥ 3.34 | substring, typos, non-Latin | detected automatically; search still works without it, ranking is just weaker |
+| `git` | any | picks the files to index (tracked + untracked, minus `.gitignore`) | falls back to walking the filesystem |
+
+Third-party packages: **none**. `gitmark.py` is one stdlib file, ~1 600 lines, no install
+step, no virtualenv. Check your machine in one line:
+
+```bash
+python3 - <<'EOF'
+import sqlite3, sys
+print("python ", sys.version.split()[0])
+print("sqlite ", sqlite3.sqlite_version)
+c = sqlite3.connect(":memory:")
+for name, ddl in (("fts5", "CREATE VIRTUAL TABLE t USING fts5(x)"),
+                  ("trigram", "CREATE VIRTUAL TABLE u USING fts5(x, tokenize='trigram')")):
+    try:
+        c.execute(ddl); print(f"{name:8} OK")
+    except sqlite3.Error as e:
+        print(f"{name:8} MISSING — {e}")
+EOF
+```
+
+## Agent support
+
+The entry point is `AGENTS.md`, the cross-vendor convention, so the knowledge base itself
+is agent-agnostic. What differs per agent is only how the skills and slash commands are
+wired in.
+
+| agent | skills & commands | how |
+|---|---|---|
+| **Claude Code** | native | marketplace plugin, or copy into `.claude/` |
+| **Qwen Code** | native | `.qwen/skills/` ([setup](docs/usage/qwen-code.md)) |
+| **Codex, Gemini CLI, Cursor, OpenCode…** | via `AGENTS.md` + the CLI | they read `AGENTS.md` on their own; call `gitmark` as a shell command, or ask in words: *"search the KB for X with gitmark"* |
+
+Only Claude Code and Qwen Code are wired and tested end-to-end. Everywhere else the KB,
+the index and the graph work the same — you just lose the one-keystroke `/kb`.
 
 ## Install as a Claude Code plugin
 
@@ -170,7 +216,8 @@ cd ontoship
 # 2. Copy into your project
 cp AGENTS.md /path/to/project/
 cp -r .qwen/skills/* /path/to/project/.qwen/skills/
-cp commands/*.md /path/to/project/commands/  # optional, for slash commands
+cp commands/*.md /path/to/project/commands/  # optional: Qwen reads slash commands
+                                             # from commands/ at the project root
 
 # 3. Index and search
 python3 .qwen/skills/kb-search/gitmark.py index
@@ -208,10 +255,9 @@ See [`docs/ontology.md`](docs/ontology.md). The tool works the same if you skip 
 
 The frontmatter is compatible with Google's [Open Knowledge Format](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md):
 `type` works as `node_type`, and `description`, `generated`/`verified` (trust tier) and
-`stale_after` are understood by search, `query` and `lint`. On a 198-question benchmark
-over seven real project KBs, gitmark 0.2 puts the right doc first 69% of the time
-(grep: 30%, 0.1: 47%). A one-line `description` on each doc lifts it further,
-see [docs/decisions/okf-alignment.md](docs/decisions/okf-alignment.md) and [`bench/`](bench/README.md).
+`stale_after` are understood by search, `query` and `lint`. Adopting them is what moved
+retrieval from 0.47 to 0.69 hit@1 — see [Benchmark](#benchmark) below and the decision
+record [docs/decisions/okf-alignment.md](docs/decisions/okf-alignment.md).
 
 Palantir models an organization as objects, their properties and the links between them.
 OntoShip takes the same three entities and applies them to knowledge about code:
@@ -227,6 +273,116 @@ The `kb-curate` skill holds the rules for writing them; `gitmark lint` checks th
 folder has a README, a superseded doc is marked deprecated).
 
 ![Three entities in one real frontmatter header](docs/img/ontology-3-entities.png)
+
+## Benchmark
+
+One question, measured: **given a question, does the engine put the doc that answers it
+first?** The baseline is `grep` — what an agent does without the skill.
+
+**198 questions over 7 real project knowledge bases.** Questions are written by an agent
+that read one doc and phrased the need the way someone who has *not* read it would, in
+three kinds: `paraphrase` (natural question), `keyword` (2–4 terms you'd type), `typo`
+(realistic typos and wrong morphology). `gold` is the doc that answers it.
+
+| engine | hit@1 | hit@5 | MRR@10 |
+|---|---|---|---|
+| `grep` (agent without the skill) | 0.30 | 0.67 | 0.46 |
+| gitmark 0.1 | 0.47 | 0.82 | 0.62 |
+| **gitmark 0.2** | **0.69** | **0.93** | **0.80** |
+
+By query kind, hit@1 (0.1 → 0.2): paraphrase 0.43 → 0.64, keyword 0.60 → 0.80,
+typo 0.47 → 0.75. Index time on the vendored repo over the same change: 25 s → 0.5 s.
+
+**A one-line `description` per doc is the cheapest win there is** (3 repos, 90 questions,
+descriptions written by an agent):
+
+| engine | hit@1 without → with | MRR without → with |
+|---|---|---|
+| `grep` | 0.29 → 0.41 | 0.47 → 0.56 |
+| gitmark 0.1 | 0.47 → 0.57 | 0.65 → 0.71 |
+
+**Method.** Harness: [`bench/kbbench.py`](bench/README.md), stdlib only, offline. Each
+engine rebuilds its own index inside each repo, so the comparison is end-to-end, not
+ranking-only. Ranking weights are grid-searched on a dev half and reported on the held-out
+test half (tuning moved test MRR 0.753 → 0.795), so these are test numbers, not the
+numbers the config was picked on. The QA sets describe private projects and are **not** in
+git; `bench/local/` and `bench/results/` are gitignored, so you reproduce the shape of
+this on your own repos, not the exact figures:
+
+```bash
+python3 bench/kbbench.py \
+  --repo acme=~/src/acme --qa acme=bench/local/acme.jsonl \
+  --engine grep \
+  --engine new=skills/kb-search/gitmark.py \
+  --json bench/results/run.json
+```
+
+**Scope and caveats.** The table measures 0.2 against 0.1 and `grep`; the current release
+is 0.3.1 and has not been re-measured on the same set. Seven repos is a small sample, four
+of them Russian-language. Every ranking change is supposed to come with a `bench/` run —
+regressions show up per repo. Full write-up: [docs/decisions/okf-alignment.md](docs/decisions/okf-alignment.md).
+
+## Privacy and what leaves your machine
+
+**Nothing.** Not a design goal bolted on, just what the code can do: `gitmark.py` imports
+only the Python standard library, and there is no HTTP client in it at all.
+
+| | |
+|---|---|
+| third-party packages | none — stdlib only |
+| outbound network calls | **zero** |
+| telemetry, analytics, crash reports | none |
+| accounts, API keys, SaaS | none |
+| where the index lives | `.gitmark/index.db` in your repo, gitignored |
+| subprocesses it starts | `git ls-files` (pick files), `git archive` (`lint --baseline`) |
+| the one socket it opens | `gitmark serve`, bound to `127.0.0.1`, only when you run it |
+
+Verify it rather than trust it — the file is 1 600 lines of stdlib you can read in an
+afternoon:
+
+```bash
+grep -nE "^import |^from " skills/kb-search/gitmark.py   # stdlib only
+grep -nE "urllib|requests|http\.client|urlopen|socket"   \
+     skills/kb-search/gitmark.py                          # only serve(), on 127.0.0.1
+```
+
+`gitmark secrets` scans the KB itself for tokens, keys and passwords and exits 1 when it
+finds any (values masked in the output) — worth wiring into CI so a pasted credential
+never lands in a doc.
+
+The agent plugin is a different question: the skills run inside Claude Code or Qwen Code,
+so whatever your agent already sends to its vendor, it keeps sending. OntoShip adds no
+destination of its own.
+
+## Troubleshooting
+
+**`no such module: fts5`** — your Python's SQLite was built without FTS5. Run the check in
+[Requirements](#requirements) to confirm. On macOS the system Python is usually fine;
+otherwise install Python from python.org or `brew install python`, or on Linux rebuild
+`libsqlite3` with `-DSQLITE_ENABLE_FTS5`. There is no fallback: FTS5 *is* the index.
+
+**Search misses substrings, typos or Cyrillic** — the trigram tokenizer is absent
+(SQLite < 3.34). Everything still works, ranking is just weaker: you lose the fuzzy and
+substring channels and keep bm25. Upgrade SQLite to get them back.
+
+**`index` finds no documents** — in a git repo `gitmark` indexes what git sees (tracked +
+untracked, minus `.gitignore`). So docs inside an ignored folder are invisible by design.
+Check with `git ls-files -co --exclude-standard -- '*.md'`. Also check `.gitmarkignore`.
+To ignore git entirely and walk the filesystem: `GITMARK_NO_GIT=1 gitmark index`.
+Outside a git repo it walks the filesystem already.
+
+**Search returns nothing useful** — reformulate rather than repeat: try the other language
+(ru↔en), the literal identifier or filename, and a synonym. Recall at hit@5 is 0.93, so
+the answer is usually in the list even when it isn't first. `gitmark search -k 20` widens
+it.
+
+**`lint` floods an existing KB with findings** — that's expected on a KB that predates the
+ontology. Don't fix it all at once: `gitmark lint --baseline <ref>` ratchets, failing only
+when there are *more* findings than at `<ref>`. The ontology is optional; `index`,
+`search` and `map` never need frontmatter.
+
+**The index looks stale** — it is a build artifact, not truth. `gitmark index --force`
+rebuilds from scratch; deleting `.gitmark/` is always safe.
 
 ## Why not a wiki, Notion or vector-DB memory
 
