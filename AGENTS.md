@@ -38,6 +38,28 @@ Markdown + git is the source of truth. Everything derived — the search index
 (`.gitmark/index.db`), the HTML graph — is regenerated, never committed as truth.
 Every folder's `README.md` is its index; never let a doc become an orphan.
 
+## How changes land
+
+Every change, by a person or an agent, goes the same way. No direct pushes to `main`.
+
+1. **Issue.** What is wrong or missing, and how we will know it is done. One issue, one goal.
+2. **Branch** from fresh `main`: `feat/…`, `fix/…` or `docs/…`.
+3. **Pull request** from that branch, with `Closes #N`: what changed, why, how it was checked.
+4. **Tests.** A fix or a feature comes with its test. Before merging all of these pass, and the
+   PR says so:
+
+   ```bash
+   python3 -m unittest discover -s tests
+   python3 skills/kb-search/gitmark.py lint --strict
+   python3 skills/kb-search/gitmark.py secrets
+   cmp skills/kb-search/gitmark.py .qwen/skills/kb-search/gitmark.py   # the copy is in sync
+   ```
+5. **Merge** once the tests pass and the review comments are resolved; delete the branch.
+   A new version also bumps `VERSION` and `plugin.json` and gets a GitHub release.
+
+This repo is public: no names, paths or numbers from private projects in code, commits,
+issues or PRs. Examples use invented names (`acme`, `billing`).
+
 ## Maintain
 
 ```bash
