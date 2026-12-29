@@ -19,7 +19,7 @@ regenerated from it. The whole thing is pure Python stdlib (no third-party deps 
 `markdown` is an optional enhancement for the `map` renderer) and runs fully offline.
 
 It enforces and operates over the OntoShip ontology (object types, properties, typed
-links). For the model itself — `node_type`, frontmatter, link types, invariants I1–I6 —
+links). For the model itself — `node_type`, frontmatter, link types, invariants —
 see [ontology.md](../../ontology.md); this doc describes the engine, not the model.
 
 Script: `skills/kb-search/gitmark.py`. The usage skill is `skills/kb-search/SKILL.md`.
@@ -37,7 +37,8 @@ auto-detection (see below); it precedes the subcommand. Defined in `main()`
 | `map [-o OUT]` | Emit a single self-contained HTML file: collapsible tree + rendered markdown + radial link graph. Default out is `docs/docs-map.html`. |
 | `serve [-p PORT]` | Local `http.server` over `docs/` (falls back to repo root) to view the map. Default port 8799. |
 | `stat` | Index statistics: files, folders/areas, chunks, links, bytes, trigram on/off. |
-| `lint [paths…] [--strict]` | Check ontology invariants I1–I6 (frontmatter/types/vocab/links/README/orphans). `--strict` exits 1 on any ERR. |
+| `lint [paths…] [--strict] [--baseline REF]` | Check the [ontology invariants](../../ontology.md) and print how much was examined. `--strict` exits 1 on any ERR; `--baseline` only on growth. |
+| `budget [--baseline REF] [--json]` | Bytes the KB costs: the startup set every task pays for (`AGENTS.md`, `CLAUDE.md`, their `@` imports, `.claude/rules` without `paths:`), oversized docs, fat index entries. |
 | `version` | Print `gitmark <VERSION>` (currently `0.1.0`, gitmark.py:33). |
 
 Note: `index` accepts `--force` but the flag is currently inert — each `index` run already
@@ -126,7 +127,7 @@ delimited in the output.
 
 ## Linting (ontology invariants)
 
-`cmd_lint()` (gitmark.py:360-437) checks I1–I6 over `docs/**` using a stdlib mini
+`cmd_lint()` (gitmark.py:360-437) checks the first of the invariants over `docs/**` using a stdlib mini
 frontmatter parser (`parse_frontmatter`, gitmark.py:330-357 — no PyYAML). The controlled
 vocabularies (`NODE_TYPES`, `SERVICES`, `STATUSES`, `LOAD_BEARING`, `LINK_KEYS`,
 gitmark.py:312-319) are the lint source of truth and must stay in sync with

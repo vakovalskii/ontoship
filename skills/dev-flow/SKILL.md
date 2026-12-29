@@ -28,7 +28,8 @@ scaling all start from it, not from the code.
 7. **Tests** — write/adjust unit + E2E for the feature. The test is part of the feature,
    not an afterthought.
 8. **Independent review** — run an **independent model** (e.g. Codex CLI, read-only) over
-   the diff for logic and security bugs before rollout. A second model catches what the
+   the diff for logic and security bugs before rollout. Use a fresh session that sees the spec
+   and the diff, not the author's chat, and ask for findings with `file:line`. A second model catches what the
    author's model misses — on a real production codebase this pass caught **191 bugs**
    before they reached prod.
 9. **Dev-tests** — open an **MR with the commits into the `dev` branch**; run the full
@@ -50,6 +51,8 @@ git worktree  →  MR + commits  →  dev branch (dev-tests)  →  main (prod-te
   linkable and graphable (`kb-search` / `gitmark map`).
 - **Worktree isolation by default** — clean parallelism and clean rollback.
 - **Tests and independent review are gates, not afterthoughts.**
+- **A new check starts as a warning** and blocks only after it has caught something real; leaked
+  secrets and irreversible damage block from day one.
 - **Verify on prod**, not just dev.
 - **md + git = source of truth**; everything derived (search index, graph) is regenerated.
 

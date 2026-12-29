@@ -15,10 +15,11 @@ tags, trigram-подстрока, fuzzy 4-граммы), слитые RRF на �
                    [--scope all|live|history]
     gitmark query  [key=val key!=val key~sub key>val key? !key …] [--fields …]
                    [--count-by key] [--json]  структурный запрос по frontmatter
+    gitmark budget [--baseline REF] [--json]  сколько байт контекста стоит БЗ; храповик против REF
     gitmark map   [-o docs/docs-map.html]     self-contained HTML: дерево+рендер+граф
     gitmark serve [-p 8799]                   локальный http для просмотра HTML
     gitmark stat                              статистика индекса/БЗ
-    gitmark lint  [paths…] [--strict] [--json] [--baseline REF]  проверить онтологию (I1–I9);
+    gitmark lint  [paths…] [--strict] [--json] [--baseline REF]  проверить онтологию (I1–I12);
                    с --baseline падает, только если замечаний стало больше, чем в REF (храповик)
     gitmark health [--json]                   скоркард БЗ: типизация, связи, trust, stale
     gitmark toc   [--write]                   собрать блоки <!-- gitmark:toc --> в README-индексах
@@ -60,7 +61,7 @@ def _load_yaml():
             _yaml = None
     return _yaml
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 EXCLUDE_DIRS = {
     ".git", "node_modules", ".next", "dist", "build", "__pycache__",
@@ -856,19 +857,6 @@ LINK_KEYS = {"documents", "depends_on", "supersedes", "relates_to",
 FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 
-INVARIANTS = {
-    "I1": "несущий документ без frontmatter с node_type/type",
-    "I2": "значение вне словаря (node_type/service/status/тип связи)",
-    "I3": "сирота — нет связей",
-    "I4": "битая md-ссылка",
-    "I5": "папка docs/ без README.md",
-    "I6": "supersedes-цель не deprecated/archived",
-    "I7": "links: documents/implemented_by → путь не существует",
-    "I8": "просрочен stale_after",
-    "I9": "точка входа: AGENTS.md с шапкой и ссылкой на docs/README.md, CLAUDE.md подключает его (@AGENTS.md)",
-}
-
-
 def strip_code(text: str) -> str:
     """Убрать fenced ``` и inline `code` — чтобы не ловить ссылки-примеры из кода."""
     return INLINE_CODE_RE.sub(" ", FENCE_RE.sub(" ", text))
@@ -901,8 +889,15 @@ def _code_path_exists(root: Path, src_rel: str, target: str) -> bool:
     return (base / t.lstrip("/")).exists() or (root / t.lstrip("/")).exists()
 
 
+def _repo_path(root: Path, f: str) -> str:
+    """Путь из командной строки (абсолютный, `./…`, от текущей папки или от корня) → путь от корня."""
+    p = Path(f) if Path(f).is_absolute() or Path(f).exists() else root / f
+    return _nfc(Path(os.path.relpath(p.resolve(), root.resolve())).as_posix())
+
+
 def cmd_lint(root: Path, paths: list | None = None) -> dict:
-    """Проверка инвариантов онтологии I1–I9. Возвращает {issues, errors, warnings, checked}."""
+    """Проверка инвариантов онтологии I1–I12. Возвращает {issues, errors, warnings, checked, counters};
+    counters — сколько чего реально осмотрено: проверка, которая ничего не увидела, не должна сойти за успех."""
     docs = load_docs(root)
     known = set(docs)
     voc = project_vocab(docs)
@@ -920,8 +915,8 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
             if (root / top).is_dir():
                 services_vocab |= {d.name for d in (root / top).iterdir() if d.is_dir()}
     out_links, in_links, issues = {}, defaultdict(set), []
-    sel = set(paths) if paths else None
-    edges = {}
+    sel = {_repo_path(root, p) for p in paths} if paths else None
+    edges, n_links = {}, 0
 
     for rel, d in docs.items():
         edges[rel] = doc_edges(d, known)
@@ -935,8 +930,10 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
             continue
         for href in LINK_RE.findall(strip_code(d["body"])):
             h = href.split()[0] if href.split() else href
-            if (h.split("#")[0].endswith(".md") and not h.startswith(("http", "mailto:"))
-                    and not resolve_link(rel, h, known) and not _code_path_exists(root, rel, h)):
+            if not h.split("#")[0].endswith(".md") or h.startswith(("http", "mailto:")):
+                continue
+            n_links += 1
+            if not resolve_link(rel, h, known) and not _code_path_exists(root, rel, h):
                 issues.append(("ERR", "I4", rel, f"битая ссылка → {h}"))
 
     # README на каждую docs/-папку (I5)
@@ -967,6 +964,7 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
         if st and st not in statuses:
             issues.append(("WARN", "I2", rel, f"status='{st}' вне словаря"))
         for lt, t in fm_links(fm):
+            n_links += "://" not in t
             if lt not in link_keys:
                 issues.append(("WARN", "I2", rel, f"тип связи '{lt}' вне словаря"))
         # I3 — сироты (несущий тип без входящих/исходящих связей, в т.ч. на код)
@@ -988,10 +986,17 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
 
     if not sel:
         issues += lint_entry(root)
+    i10, n_anchors = lint_anchors(docs, sel)
+    i11, n_reach = lint_reach(root, docs, sel)
+    i12, n_toc = lint_toc(root, docs, sel)
+    issues += i10 + i11 + i12
+    counters = {"docs": sum(1 for r in docs if in_kb(r) and (not sel or r in sel)), "links": n_links,
+                "anchors": n_anchors, "reachable": n_reach, "toc_blocks": n_toc}
 
     errs = [i for i in issues if i[0] == "ERR"]
     warns = [i for i in issues if i[0] == "WARN"]
-    return {"issues": issues, "errors": errs, "warnings": warns, "checked": len(docs)}
+    return {"issues": issues, "errors": errs, "warnings": warns, "checked": len(docs),
+            "counters": counters}
 
 
 AGENTS_IMPORT_RE = re.compile(r"^@\.?/?AGENTS\.md\s*$", re.MULTILINE)
@@ -1020,6 +1025,192 @@ def lint_entry(root: Path) -> list:
     return out
 
 
+# ─────────────────────────── lint: якоря и достижимость (I10, I11) ───────────────────────────
+FENCE_LINE_RE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(`{3,}|~{3,})(.*)$")
+CODE_SPAN_RE = re.compile(r"`(?<![\\`]`)(`*)(?!`)(.+?)(?<!`)`\1(?!`)")
+COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+# цель ссылки: <…> либо без пробелов, со скобками одного уровня вложенности
+HREF_RE = re.compile(r"\]\((?<!\\\]\()\s*(<[^>\n]*>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+[^)]*)?\)")
+REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]^][^\]]*\]:\s*(<[^>\n]*>|\S+)", re.MULTILINE)
+HTML_HREF_RE = re.compile(r"<a\s[^>]*?href\s*=\s*[\"']([^\"']+)", re.IGNORECASE)
+IMPORT_RE = re.compile(r"(?:^|\s)@([\w./-]+\.md)\b")
+ANY_HEAD_RE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+SETEXT_RE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+HTML_HEAD_RE = re.compile(r"<h([1-6])\b[^>]*>(.*?)</h\1>", re.DOTALL | re.IGNORECASE)
+HTML_ID_RE = re.compile(r"<[a-z][^<>]*?\s(?:id|name)\s*=\s*[\"']?([^\"'\s>]+)", re.IGNORECASE)
+ATTR_ID_RE = re.compile(r"\{[^{}]*#([^\s{}]+)[^{}]*\}\s*$")
+# не заголовки: строки кода #L10-L20, сноски, text-фрагменты, SPA-маршруты, блоки Obsidian
+NOT_HEADING_RE = re.compile(r"^(?:[lL]\d+(?:[-cClL\d]*)$|fn(?:ref)?(?:[-:]|\d)|:~:|[/!^])")
+# разметка в заголовке → варианты текста: рендеры расходятся, подходит любой ("☺" — символ, который слаг выбросит)
+HEAD_ALTS = [(re.compile(p), reps) for p, reps in (
+    (r"\\([!-/:-@\[-`{-~])", (r"\1",)),
+    (r"!\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])", ("", "☺", r"\1")),
+    (r"\[([^\[\]]*)\](?:\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])", (r"\1",)),
+    (r"</?[a-zA-Z][^<>]*>", ("", "☺", r"\g<0>")),
+    (r"(?<![^\W_])_+|_+(?![^\W_])", ("", r"\g<0>")),
+    (r":[a-z0-9_+-]+:", ("☺", r"\g<0>")),
+    ("\u00a0", (" ", "")),
+)]
+
+
+def strip_fences(text: str) -> str:
+    """Убрать блоки ``` и ~~~ построчно, с учётом длины ограды. Незакрытый блок остаётся текстом."""
+    out, held, fence = [], [], None
+    for ln in text.split("\n"):
+        m = FENCE_LINE_RE.match(ln)
+        if fence:
+            held.append(ln)
+            if m and m.group(1).startswith(fence) and not m.group(2).strip():
+                fence, held = None, []
+        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence, held = m.group(1), [ln]
+        else:
+            out.append(ln)
+    return "\n".join(out + held)
+
+
+def visible_text(text: str) -> str:
+    """Текст без кода и HTML-комментариев: ссылка или `@импорт` в примере — не ссылка."""
+    return CODE_SPAN_RE.sub(" ", COMMENT_RE.sub(" ", strip_fences(text)))
+
+
+def doc_hrefs(d: dict) -> list:
+    """Цели всех ссылок дока: [x](y), [x]: y, <a href="y">. Код и комментарии не считаются.
+    Запоминается в доке: нужно и якорям, и достижимости."""
+    if "hrefs" not in d:
+        import html
+        t = visible_text(d["body"])
+        d["hrefs"] = [html.unescape(h.strip("<>").strip())
+                      for rx in (HREF_RE, REF_DEF_RE, HTML_HREF_RE) for h in rx.findall(t)]
+    return d["hrefs"]
+
+
+def _href_path(src_rel: str, href: str) -> str | None:
+    """Путь от корня репо, на который href указывает буквально (без догадок resolve_link по имени файла)."""
+    import posixpath
+    from urllib.parse import unquote
+    h = _nfc(unquote(re.split(r"[?#]", href, maxsplit=1)[0]))
+    if re.match(r"[a-zA-Z][\w+.-]*:|//", h):
+        return None
+    if not h:
+        return _nfc(src_rel)
+    return posixpath.normpath(h.lstrip("/") if h.startswith("/") else
+                              posixpath.join(posixpath.dirname(_nfc(src_rel)), h))
+
+
+def heading_slugs(head: str) -> set:
+    """Якоря заголовка по правилам GitHub и GitLab: дефисы подряд — и как есть, и схлопнутые."""
+    import html
+    code = []
+
+    def hide(m):                                       # `код` — дословно, разметки внутри нет
+        code.append(m.group(2).strip())
+        return chr(0xE000 + len(code) - 1)
+    alts = {CODE_SPAN_RE.sub(hide, head)}
+    for rx, reps in HEAD_ALTS:
+        alts = {rx.sub(r, a) for a in alts for r in reps}
+    out = set()
+    for a in alts:
+        a = re.sub("[\ue000-\uf8ff]", lambda m: code[ord(m.group()) - 0xE000]
+                   if ord(m.group()) - 0xE000 < len(code) else "", html.unescape(a))
+        s = "".join(c for c in _nfc(a.strip().lower()) if c in "- " or c != "\ufe0f"
+                    and (unicodedata.category(c)[0] in "LM" or unicodedata.category(c) in ("Nd", "Nl", "Pc")))
+        s = s.replace(" ", "-")
+        out |= {s, re.sub(r"-{2,}", "-", s)}
+        if s.isdigit():
+            out.add("anchor-" + s)                     # GitLab: заголовок из одних цифр
+    return out - {""}
+
+
+def doc_anchors(body: str) -> set:
+    """Все якоря дока: заголовки (повторы — с -1, -2…) и явные id/name."""
+    text = COMMENT_RE.sub("", strip_fences(body))
+    heads, prev = [], ""
+    for ln in text.split("\n"):
+        m = ANY_HEAD_RE.match(ln)
+        if m:
+            heads.append(m.group(1))
+        elif prev.strip() and SETEXT_RE.match(ln):
+            heads.append(prev)
+        prev = "" if m else ln
+    heads += [re.sub(r"\s+", " ", h) for _, h in HTML_HEAD_RE.findall(text)]
+    out = {_nfc(x).lower() for x in HTML_ID_RE.findall(visible_text(body))}
+    seen = Counter()
+    for h in heads:
+        slugs = heading_slugs(h)
+        m = ATTR_ID_RE.search(h)
+        if m:                                          # ## Заголовок {#свой-id}
+            out.add(_nfc(m.group(1)).lower())
+            slugs |= heading_slugs(h[:m.start()])
+        for s in slugs:
+            n = seen[s]
+            seen[s] += 1
+            out.add(f"{s}-{n}" if n else s)
+            while n and f"{s}-{n}" in seen:            # «foo-1» уже занят настоящим заголовком
+                n += 1
+                out.add(f"{s}-{n}")
+    return out
+
+
+def lint_anchors(docs: dict, sel: set | None = None) -> tuple:
+    """I10 — [x](#sec) и [x](doc.md#sec): в целевом доке есть такой якорь. Сомнение — в пользу ссылки:
+    цель вне БЗ или найденная только по имени файла не проверяется. → (issues, сколько якорей сверено)."""
+    from urllib.parse import unquote
+    issues, cache, n = [], {}, 0
+    for rel, d in docs.items():
+        if not in_kb(rel) or (sel and rel not in sel):
+            continue
+        for href in doc_hrefs(d):
+            if "#" not in href:
+                continue
+            frag = _nfc(unquote(href.split("#", 1)[1])).replace("\ufe0f", "").strip()
+            dst = _href_path(rel, href)
+            if not frag or NOT_HEADING_RE.match(frag) or dst not in docs:
+                continue
+            frag = re.sub(r"^user-content-", "", frag.lower())
+            if frag in ("top", "readme"):              # работают на любой странице
+                continue
+            n += 1
+            if dst not in cache:
+                cache[dst] = doc_anchors(docs[dst]["body"])
+            if frag not in cache[dst]:
+                issues.append(("WARN", "I10", rel, f"битый якорь → {href}"))
+    return issues, n
+
+
+def lint_reach(root: Path, docs: dict, sel: set | None = None) -> tuple:
+    """I11 — до дока из docs/** можно дойти по ссылкам от точки входа. I3 видит только одиночек, а кольцо
+    или островок доков, ссылающихся друг на друга, — нет. Ссылка на папку = ссылка на её индекс.
+    Нет ни одного входа — проверки нет. → (issues, сколько доков docs/** достижимо)."""
+    entry = {}
+    for name in ("AGENTS.md", "CLAUDE.md", "README.md"):
+        d = docs.get(name) or (load_doc(root, root / name) if (root / name).is_file() else None)
+        if d:                                          # вход может быть вне индекса (.gitignore)
+            entry[name] = d
+    if not entry:
+        return [], 0
+
+    def targets(rel, d):
+        typed = [t for _, t in fm_links(d["fm"])]      # их, как и везде, можно писать и от корня репо
+        for p in filter(None, [_href_path(rel, h) for h in doc_hrefs(d) + typed]
+                        + [_href_path("", t) for t in typed]):
+            yield from (p, *(n if p == "." else f"{p}/{n}" for n in INDEX_NAMES))
+
+    seen = set(entry) | {r for r, _ in always_loaded(root, docs) if r in docs}
+    queue = list(seen)
+    while queue:
+        rel = queue.pop()
+        for dst in targets(rel, docs.get(rel) or entry[rel]):
+            if dst in docs and dst not in seen:
+                seen.add(dst)
+                queue.append(dst)
+    lost = {r for r, d in docs.items() if r.startswith("docs/") and r not in seen
+            and d["meta"]["status"].strip().lower() not in ("archived", "deprecated")}
+    via = "/".join(entry)
+    return [("WARN", "I11", r, f"недостижим по ссылкам от {via}") for r in sorted(lost & sel if sel else lost)], \
+        sum(1 for r in seen if r.startswith("docs/"))
+
+
 # ─────────────────────────── храповик lint ───────────────────────────
 def _issue_key(i) -> tuple:
     return (i[1], i[2], i[3])
@@ -1029,28 +1220,10 @@ def cmd_lint_baseline(root: Path, ref: str) -> dict:
     """Сравнить lint с состоянием REF (ветка/коммит): то же дерево из `git archive` во временной папке.
     Отвечает на один вопрос — стало ли замечаний больше. Старый долг ветку не валит, новый — валит.
     Не смогли сравнить → error (exit 2): «не посмотрел» нельзя выдавать за «не выросло»."""
-    import tarfile, tempfile, io
     head = cmd_lint(root)
-    try:
-        r = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", ref],
-                           capture_output=True, timeout=300)
-    except (OSError, subprocess.SubprocessError) as e:
-        return {"error": f"git archive {ref}: {e}"}
-    if r.returncode != 0:
-        return {"error": f"git archive {ref}: {r.stderr.decode('utf-8', 'replace').strip()}"}
-    with tempfile.TemporaryDirectory(prefix="gitmark-base-") as tmp:
-        with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tar:
-            tar.extractall(tmp, filter="data") if hasattr(tarfile, "data_filter") else tar.extractall(tmp)
-        prev = os.environ.get("GITMARK_NO_GIT")
-        os.environ["GITMARK_NO_GIT"] = "1"   # во временной папке нет .git — обход ФС
-        try:
-            base = cmd_lint(Path(tmp))
-        finally:
-            if prev is None:
-                os.environ.pop("GITMARK_NO_GIT", None)
-            else:
-                os.environ["GITMARK_NO_GIT"] = prev
-    from collections import Counter
+    base = _at_ref(root, ref, cmd_lint)
+    if "error" in base:
+        return base
     new = Counter(map(_issue_key, head["issues"])) - Counter(map(_issue_key, base["issues"]))
     fresh = []
     for i in head["issues"]:   # по одному на каждое превышение счётчика: дубли считаются
@@ -1058,52 +1231,116 @@ def cmd_lint_baseline(root: Path, ref: str) -> dict:
             new[_issue_key(i)] -= 1
             fresh.append(i)
     return {"head": len(head["issues"]), "base": len(base["issues"]), "new": fresh,
-            "grew": len(head["issues"]) > len(base["issues"]), "head_issues": head["issues"]}
+            "grew": len(head["issues"]) > len(base["issues"]), "head_issues": head["issues"],
+            "counters": head["counters"]}
 
 
 # ─────────────────────────── toc: собираемые индексы ───────────────────────────
 TOC_OPEN, TOC_CLOSE = "<!-- gitmark:toc -->", "<!-- /gitmark:toc -->"
-TOC_RE = re.compile(re.escape(TOC_OPEN) + r".*?" + re.escape(TOC_CLOSE), re.DOTALL)
 INDEX_NAMES = ("README.md", "index.md")
 
 
-def _toc_lines(root: Path, folder: Path, docs: dict) -> list:
-    """Строка на документ папки и на подпапку с индексом: `- [title](file) — description`."""
-    rows = []
+def toc_span(text: str) -> tuple | None:
+    """Блок gitmark:toc → (начало, конец) в тексте. Маркер — отдельная строка вне примеров кода: иначе сборка
+    приняла бы пример за блок и стёрла всё до следующего маркера. Нет блока — None; непарный — ValueError."""
+    pos, fence, start = 0, None, None
+    for ln in text.splitlines(True):
+        m = FENCE_LINE_RE.match(ln.rstrip("\r\n"))
+        if fence:
+            if m and m.group(1).startswith(fence) and not m.group(2).strip():
+                fence = None
+        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+        elif ln.strip() == TOC_OPEN:
+            if start is not None:
+                raise ValueError("второй открывающий маркер gitmark:toc до закрывающего")
+            start = pos + ln.index(TOC_OPEN)
+        elif ln.strip() == TOC_CLOSE:
+            if start is None:
+                raise ValueError("закрывающий маркер gitmark:toc без открывающего")
+            return start, pos + ln.index(TOC_CLOSE) + len(TOC_CLOSE)
+        pos += len(ln)
+    if start is not None:
+        raise ValueError("нет закрывающего маркера gitmark:toc")
+    return None
+
+
+def toc_entries(docs: dict) -> dict:
+    """{папка: строки индекса}: на документ папки и на подпапку с индексом — `- [title](file) — description`."""
+    out = defaultdict(list)
     for rel, d in sorted(docs.items()):
-        p = root / rel
-        if p.parent == folder and p.name not in INDEX_NAMES:
-            rows.append((p.name, d))
-        elif p.parent.parent == folder and p.name in INDEX_NAMES:
-            rows.append((f"{p.parent.name}/{p.name}", d))
-    out = []
-    for href, d in rows:
+        folder, _, name = rel.rpartition("/")
+        href = name
+        if name in INDEX_NAMES:
+            if not folder:
+                continue
+            folder, _, sub = folder.rpartition("/")
+            href = f"{sub}/{name}"
         desc = d["meta"]["description"].strip().replace("\n", " ")
-        out.append(f"- [{d['meta']['title']}]({href})" + (f" — {desc}" if desc else ""))
+        out[folder].append(f"- [{d['meta']['title']}]({href})" + (f" — {desc}" if desc else ""))
     return out
+
+
+def _toc_rebuild(rel: str, text: str, span: tuple, entries: dict) -> str:
+    """Текст индекса с заново собранным блоком."""
+    lines = entries.get(rel.rpartition("/")[0], [])
+    return text[:span[0]] + "\n".join([TOC_OPEN, *lines, TOC_CLOSE]) + text[span[1]:]
 
 
 def cmd_toc(root: Path, write: bool = False) -> dict:
     """Индексы, которые СОБИРАЮТСЯ, а не пишутся: в README/index.md папки блок между
     <!-- gitmark:toc --> и <!-- /gitmark:toc --> пересобирается из title/description документов.
-    Папка без маркеров не трогается. Без --write — проверка: stale = индексы, разошедшиеся с папкой."""
+    Папка без маркеров и непарные маркеры не трогаются. Без --write — проверка: stale = индексы, разошедшиеся с папкой."""
     docs = load_docs(root)
-    stale, checked = [], 0
+    entries = toc_entries(docs)
+    stale, broken, checked = [], [], 0
     for rel in sorted(docs):
         p = root / rel
         if p.name not in INDEX_NAMES:
             continue
         text = p.read_text(encoding="utf-8")
-        if TOC_OPEN not in text:
+        try:
+            span = toc_span(text)
+        except ValueError as e:
+            broken.append((rel, str(e)))
+            continue
+        if not span:
             continue
         checked += 1
-        block = "\n".join([TOC_OPEN, *_toc_lines(root, p.parent, docs), TOC_CLOSE])
-        new = TOC_RE.sub(lambda _m: block, text, count=1)
+        new = _toc_rebuild(rel, text, span, entries)
         if new != text:
             stale.append(rel)
             if write:
                 p.write_text(new, encoding="utf-8")
-    return {"checked": checked, "stale": stale, "written": write}
+    return {"checked": checked, "stale": stale, "broken": broken, "written": write}
+
+
+TOC_ENTRY_RE = re.compile(r"^- \[.*?\]\(([^)#]+)\)", re.MULTILINE)
+
+
+def lint_toc(root: Path, docs: dict, sel: set | None = None) -> tuple:
+    """I12 — (а) блок разошёлся с папкой; (б) строка-запись вне блока на файл, который в блоке уже есть:
+    её оставляет merge=union, а `toc --write` чужой текст не трогает. → (issues, число блоков)."""
+    issues, n, entries = [], 0, toc_entries(docs)
+    for rel, d in docs.items():
+        if Path(rel).name not in INDEX_NAMES or (sel and rel not in sel):
+            continue
+        text = d["text"]
+        try:
+            span = toc_span(text)
+        except ValueError as e:
+            issues.append(("WARN", "I12", rel, str(e)))
+            continue
+        if not span:
+            continue
+        n += 1
+        if _toc_rebuild(rel, text, span, entries) != text:
+            issues.append(("WARN", "I12", rel, "блок gitmark:toc разошёлся с папкой — `gitmark toc --write`"))
+        inside = {_href_path(rel, h) for h in TOC_ENTRY_RE.findall(text[span[0]:span[1]])}
+        for h in TOC_ENTRY_RE.findall(strip_fences(text[:span[0]] + text[span[1]:])):
+            if _href_path(rel, h) in inside - {None}:
+                issues.append(("WARN", "I12", rel, f"запись вне блока gitmark:toc дублирует блок → {h} — удали строку"))
+    return issues, n
 
 
 # ─────────────────────────── secrets ───────────────────────────
@@ -1167,6 +1404,143 @@ def cmd_attrs(root: Path, write: bool = False) -> dict:
         with f.open("a", encoding="utf-8") as fh:
             fh.write(tail + "# gitmark: индексы базы знаний склеиваются при слиянии\n" + "\n".join(missing) + "\n")
     return {"missing": missing, "written": write and bool(missing)}
+
+
+# ─────────────────────────── budget: сколько контекста стоит БЗ ───────────────────────────
+# Байты; ~3 байта на токен в смешанном тексте. Стартовый набор ≈10k токенов в каждой задаче; документ ≈20k —
+# столько ещё читают целиком; запись индекса — одна-две фразы.
+BUDGET = {"startup": 30_000, "doc": 60_000, "entry": 500}
+
+
+def always_loaded(root: Path, docs: dict | None = None) -> list:
+    """Что агент получает в КАЖДОЙ задаче, ещё ничего не спросив: AGENTS.md / CLAUDE.md, всё, что они
+    подключают строкой `@путь` (рекурсивно), и `.claude/rules/**/*.md` без непустого `paths:`."""
+    root = root.resolve()
+    queue = [root / "AGENTS.md", root / "CLAUDE.md"]
+    for p in sorted((root / ".claude" / "rules").rglob("*.md")):
+        d = (docs or {}).get(_nfc(p.relative_to(root).as_posix())) or load_doc(root, p)
+        if d and not as_list((d["fm"] or {}).get("paths")):
+            queue.append(p)
+    sizes = {}
+    while queue:
+        p = queue.pop(0).resolve()
+        if not p.is_file() or root not in p.parents or _nfc(p.relative_to(root).as_posix()) in sizes:
+            continue
+        body = p.read_text(encoding="utf-8", errors="replace")
+        sizes[_nfc(p.relative_to(root).as_posix())] = p.stat().st_size
+        for imp in IMPORT_RE.findall(visible_text(body)):
+            queue.append(p.parent / imp if (p.parent / imp).is_file() else root / imp)
+    return list(sizes.items())
+
+
+def merge_base(root: Path, ref: str) -> str:
+    try:
+        r = subprocess.run(["git", "-C", str(root), "merge-base", ref, "HEAD"], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ValueError(f"git merge-base {ref}: {e}")
+    if r.returncode != 0:
+        raise ValueError(f"нет общего предка с {ref}: {r.stderr.decode('utf-8', 'replace').strip()}")
+    return r.stdout.decode().strip()
+
+
+def _index_entry_sizes(text: str) -> list:
+    """Байты каждой записи верхнего уровня `- …` вместе с её продолжением."""
+    out, inside = [], False
+    for l in strip_fences(text).split("\n"):
+        if re.match(r"[-*+] ", l):
+            out.append(len(l.encode("utf-8")))
+            inside = True
+        elif inside and l.strip() and l[:1] in " \t":
+            out[-1] += 1 + len(l.encode("utf-8"))
+        else:
+            inside = False
+    return out
+
+
+def budget_measure(root: Path) -> dict:
+    """{ключ: байты} всего, что вышло за потолок, и стартового набора — его размер виден всегда.
+    Счёт в байтах: контекст платит за них, а длину строк каждый выбирает сам."""
+    loaded = load_docs(root)
+    startup = always_loaded(root, loaded)
+    over, sha, docs, entries = {}, {}, 0, 0
+    total = sum(b for _, b in startup)
+    if total > BUDGET["startup"]:
+        over[("startup", "стартовый набор")] = total
+    for rel, d in loaded.items():
+        if not (in_kb(rel) or rel.startswith(".claude/rules/")):
+            continue
+        docs += 1
+        is_index = Path(rel).name in INDEX_NAMES
+        size = (root / rel).stat().st_size
+        try:
+            built = is_index and toc_span(d["text"]) is not None    # собранный индекс растёт вместе с папкой
+        except ValueError:
+            built = False
+        sha[rel] = hashlib.sha1(d["text"].encode("utf-8")).hexdigest()
+        if size > BUDGET["doc"] and not built and d["meta"]["status"] != "frozen":
+            over[("doc", rel)] = size
+        if is_index and rel.startswith("docs/"):
+            sizes = _index_entry_sizes(d["body"])
+            entries += len(sizes)
+            fat = sum(b - BUDGET["entry"] for b in sizes if b > BUDGET["entry"])
+            if fat:
+                over[("entry", rel)] = fat
+    return {"startup": startup, "startup_bytes": total, "over": over, "sha": sha, "docs": docs, "entries": entries}
+
+
+def cmd_budget(root: Path, ref: str | None = None) -> dict:
+    """С REF — храповик: находка только то, что ВЫРОСЛО против общего предка с REF. Планка берётся из git, а не из
+    файла в репо: файл с планками ветка правит сама, и он превращается в кнопку «разрешить»."""
+    head = budget_measure(root)
+    if ref is None:
+        head["fail"] = head["over"]
+        return head
+    try:
+        base = _at_ref(root, merge_base(root, ref), budget_measure)
+    except ValueError as e:
+        return {"error": str(e)}
+    if "error" in base:
+        return base
+    head["base_startup_bytes"] = base["startup_bytes"]
+    old = {(kind, base["sha"].get(rel)): v for (kind, rel), v in base["over"].items()}
+    head["fail"] = {}
+    for (kind, rel), v in head["over"].items():        # переехавший документ узнаётся по содержимому
+        was = base["over"].get((kind, rel)) or old.get((kind, head["sha"].get(rel)), 0)
+        if v > was:
+            head["fail"][(kind, rel)] = v
+    return head
+
+
+def _at_ref(root: Path, ref: str, fn) -> dict:
+    """fn(папка) над деревом REF из `git archive`. Не вышло — {"error": …}, а не пустой успех."""
+    import io
+    import tarfile
+    import tempfile
+    try:
+        r = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", ref],
+                           capture_output=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"error": f"git archive {ref}: {e}"}
+    if r.returncode != 0:
+        return {"error": f"git archive {ref}: {r.stderr.decode('utf-8', 'replace').strip()}"}
+    with tempfile.TemporaryDirectory(prefix="gitmark-base-") as tmp:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tar:
+                keep = [m for m in tar if not (m.issym() and os.path.normpath(
+                    os.path.join(os.path.dirname(m.name), m.linkname)).startswith(("/", "..")))]   # ссылки наружу
+                kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+                tar.extractall(tmp, members=keep, **kw)
+        except (OSError, tarfile.TarError) as e:
+            return {"error": f"распаковка {ref}: {e}"}
+        prev = os.environ.get("GITMARK_NO_GIT")
+        os.environ["GITMARK_NO_GIT"] = "1"
+        try:
+            return fn(Path(tmp))
+        finally:
+            if prev is None:
+                os.environ.pop("GITMARK_NO_GIT", None)
+            else:
+                os.environ["GITMARK_NO_GIT"] = prev
 
 
 # ─────────────────────────── health (скоркард) ───────────────────────────
@@ -1333,6 +1707,11 @@ def cmd_serve(root: Path, port: int):
 
 
 # ─────────────────────────── CLI ───────────────────────────
+def _counters_line(c: dict) -> str:
+    return (f"осмотрено: доков {c['docs']} · ссылок {c['links']} · якорей {c['anchors']} · "
+            f"достижимо от входа {c['reachable']} · toc-блоков {c['toc_blocks']}")
+
+
 def _csv(v):
     return [x.strip() for x in v.split(",") if x.strip()] if v else None
 
@@ -1358,10 +1737,13 @@ def main(argv=None):
     qp.add_argument("--fields", default="path,type,title,status", help="колонки вывода")
     qp.add_argument("--count-by", help="посчитать по значениям ключа (списки разворачиваются)")
     qp.add_argument("--json", action="store_true")
+    bp = sub.add_parser("budget", help="сколько байт контекста стоит БЗ: стартовый набор, доки, записи индексов")
+    bp.add_argument("--baseline", metavar="REF", help="храповик: exit 1, только если что-то выросло против REF")
+    bp.add_argument("--json", action="store_true")
     mp = sub.add_parser("map", help="HTML обзор+граф"); mp.add_argument("-o", "--out", default=None)
     sv = sub.add_parser("serve", help="локальный http"); sv.add_argument("-p", "--port", type=int, default=8799)
     sub.add_parser("stat", help="статистика")
-    lp = sub.add_parser("lint", help="проверить онтологию (I1–I9)")
+    lp = sub.add_parser("lint", help="проверить онтологию (I1–I12)")
     lp.add_argument("paths", nargs="*", help="ограничить файлами (по умолчанию — все docs/)")
     lp.add_argument("--strict", action="store_true", help="exit 1 при любых ERR")
     lp.add_argument("--json", action="store_true")
@@ -1377,6 +1759,8 @@ def main(argv=None):
     sub.add_parser("version", help="версия")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve() if a.root else repo_root(Path.cwd())
+    if not root.is_dir():
+        print(f"нет такой папки: {root}", file=sys.stderr); sys.exit(2)
 
     if a.cmd == "index":
         r = cmd_index(root, a.force)
@@ -1408,6 +1792,29 @@ def main(argv=None):
             for row in r["rows"]:
                 print("  ".join(", ".join(str(x) for x in _get_path(row, f)) or "—" for f in fields))
         print(f"\n{r['matched']} из {r['total']} документов с frontmatter")
+    elif a.cmd == "budget":
+        r = cmd_budget(root, a.baseline)
+        if "error" in r:
+            print(f"\033[31mне смог сравнить\033[0m — {r['error']}", file=sys.stderr); sys.exit(2)
+        rows = [{"kind": kd, "path": rel, "bytes": b, "fail": (kd, rel) in r["fail"]}
+                for (kd, rel), b in sorted(r["over"].items(), key=lambda x: (x[0][0], -x[1]))]
+        if a.json:
+            print(json.dumps({"startup": [{"path": x, "bytes": b} for x, b in r["startup"]],
+                              "startup_bytes": r["startup_bytes"], "docs": r["docs"], "entries": r["entries"],
+                              "over": rows}, ensure_ascii=False, indent=1))
+        else:
+            for x, b in sorted(r["startup"], key=lambda x: -x[1]):
+                print(f"{b/1024:8.1f} KB  {x}")
+            was = f" (было {r['base_startup_bytes']/1024:.1f})" if a.baseline else ""
+            print(f"{r['startup_bytes']/1024:8.1f} KB  стартовый набор{was} — его платит каждая задача\n")
+            what = {"startup": "сверх потолка", "doc": "документ велик", "entry": "лишнее в записях индекса"}
+            for x in rows:
+                col = "\033[31m" if x["fail"] else "\033[90m"
+                print(f"{col}{what[x['kind']]}\033[0m {x['path']} — {x['bytes']/1024:.1f} KB")
+            print(f"проверено: {r['docs']} доков, {r['entries']} записей индексов · сверх потолка {len(rows)}"
+                  + (f" · выросло против {a.baseline}: {len(r['fail'])}" if a.baseline else ""))
+        if r["fail"]:
+            sys.exit(1)
     elif a.cmd == "map":
         out = Path(a.out) if a.out else (root / "docs" / "docs-map.html")
         r = cmd_map(root, out)
@@ -1424,23 +1831,31 @@ def main(argv=None):
         print(f"GitMark · {s['files']} файлов · {s['areas']} папок · {s['chunks']} чанков · "
               f"{s['links']} ссылок ({s['typed_links']} типизир.) · {s['bytes']//1024} KB · "
               f"trigram={'on' if s['trigram'] else 'off'}\n  типы: {types or '—'}")
-    elif a.cmd == "lint" and a.baseline:
+    elif a.cmd == "lint" and a.baseline is not None:
         r = cmd_lint_baseline(root, a.baseline)
         if "error" in r:
             print(f"\033[31mне смог сравнить\033[0m — {r['error']}", file=sys.stderr); sys.exit(2)
+        if a.json:
+            print(json.dumps({"base": r["base"], "head": r["head"], "grew": r["grew"], "counters": r["counters"],
+                              "new": [dict(zip(("level", "code", "path", "msg"), i)) for i in r["new"]]},
+                             ensure_ascii=False, indent=1))
+            sys.exit(1 if r["grew"] else 0)
         for lvl, code, path, msg in r["new"]:
             col = "\033[31m" if lvl == "ERR" else "\033[33m"
             print(f"{col}{lvl}\033[0m \033[90m{code}\033[0m {path} — {msg}")
         verdict = "\033[31mвыросло\033[0m" if r["grew"] else "\033[32mне выросло\033[0m"
         print(f"\n{verdict}: {a.baseline} {r['base']} → сейчас {r['head']} · новых {len(r['new'])}")
+        print(_counters_line(r["counters"]))
         if r["grew"]:
             sys.exit(1)
     elif a.cmd == "toc":
         r = cmd_toc(root, a.write)
         for rel in r["stale"]:
             print(f"{'✓ собран' if a.write else 'разошёлся'}: {rel}")
+        for rel, msg in r["broken"]:
+            print(f"\033[31mне трогаю\033[0m: {rel} — {msg}")
         print(f"индексов с блоком gitmark:toc: {r['checked']} · {'обновлено' if a.write else 'разошлось'}: {len(r['stale'])}")
-        if r["stale"] and not a.write:
+        if r["broken"] or r["stale"] and not a.write:
             sys.exit(1)
     elif a.cmd == "secrets":
         r = cmd_secrets(root, a.files or None)
@@ -1462,7 +1877,7 @@ def main(argv=None):
         r = cmd_lint(root, a.paths or None)
         if a.json:
             print(json.dumps({"errors": len(r["errors"]), "warnings": len(r["warnings"]),
-                              "checked": r["checked"],
+                              "checked": r["checked"], "counters": r["counters"],
                               "issues": [dict(zip(("level", "code", "path", "msg"), i)) for i in r["issues"]]},
                              ensure_ascii=False, indent=1))
         else:
@@ -1475,7 +1890,10 @@ def main(argv=None):
             ne, nw = len(r["errors"]), len(r["warnings"])
             summary = " · ".join(f"{c}×{n}" for c, n in sorted(codes.items())) or "—"
             mark = "\033[32m✓ чисто\033[0m" if ne == 0 and nw == 0 else f"\033[31m{ne} ERR\033[0m · \033[33m{nw} WARN\033[0m"
+            if not codes and not r["counters"]["docs"]:    # ничего не осмотрено — это не «чисто»
+                mark = "\033[33mпроверять нечего\033[0m"
             print(f"\n{mark}  ({r['checked']} файлов · {summary})")
+            print(_counters_line(r["counters"]))
         if a.strict and r["errors"]:
             sys.exit(1)
     elif a.cmd == "health":

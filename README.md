@@ -77,8 +77,9 @@ No layer underneath needs a database, a schema or embeddings.
 | `map` | self-contained **HTML**: collapsible tree + rendered markdown + a force/radial **graph** of links |
 | `serve` | tiny local HTTP server to view the map |
 | `stat` | index/KB stats |
-| `lint` | *(optional)* ontology checks I1–I9: frontmatter, vocabularies, orphans, broken links, typed links to missing code, past `stale_after`, entry point (`AGENTS.md` + `@AGENTS.md`) |
+| `lint` | *(optional)* ontology checks I1–I12: frontmatter, vocabularies, orphans, broken links, typed links to missing code, past `stale_after`, entry point (`AGENTS.md` + `@AGENTS.md`), broken `#anchors`, docs unreachable from the entry point, drifted indexes. Prints how much it examined |
 | `lint --baseline <ref>` | ratchet for a KB with debt: fails only if there are **more** findings than in `<ref>` |
+| `budget [--baseline <ref>]` | bytes the KB costs: what every task loads before it asks anything, oversized docs, fat index entries; with a ref fails only on what grew |
 | `toc [--write]` | indexes that are **built, not written**: the `<!-- gitmark:toc -->` block of a folder README is rebuilt from the docs' `title`/`description` |
 | `secrets [files…]` | tokens, keys, passwords in the KB, value masked; exit 1 when found |
 | `attrs [--write]` | `.gitattributes` with `merge=union` for README indexes, so parallel branches never conflict on them |
@@ -158,7 +159,7 @@ Add `.gitmark/` to `.gitignore`, it's a build artifact.
 | SQLite **trigram** | ≥ 3.34 | substring, typos, non-Latin | detected automatically; search still works without it, ranking is just weaker |
 | `git` | any | picks the files to index (tracked + untracked, minus `.gitignore`) | falls back to walking the filesystem |
 
-Third-party packages: **none**. `gitmark.py` is one stdlib file, ~1 600 lines, no install
+Third-party packages: **none**. `gitmark.py` is one stdlib file, no install
 step, no virtualenv. Check your machine in one line:
 
 ```bash
@@ -318,7 +319,7 @@ python3 bench/kbbench.py \
 ```
 
 **Scope and caveats.** The table measures 0.2 against 0.1 and `grep`; the current release
-is 0.3.1 and has not been re-measured on the same set. Seven repos is a small sample, four
+is 0.4.0 and has not been re-measured on the same set. Seven repos is a small sample, four
 of them Russian-language. Every ranking change is supposed to come with a `bench/` run —
 regressions show up per repo. Full write-up: [docs/decisions/okf-alignment.md](docs/decisions/okf-alignment.md).
 
@@ -334,10 +335,10 @@ only the Python standard library, and there is no HTTP client in it at all.
 | telemetry, analytics, crash reports | none |
 | accounts, API keys, SaaS | none |
 | where the index lives | `.gitmark/index.db` in your repo, gitignored |
-| subprocesses it starts | `git ls-files` (pick files), `git archive` (`lint --baseline`) |
+| subprocesses it starts | `git ls-files` (pick files), `git archive` (`--baseline`), `git merge-base` (`budget --baseline`) |
 | the one socket it opens | `gitmark serve`, bound to `127.0.0.1`, only when you run it |
 
-Verify it rather than trust it — the file is 1 600 lines of stdlib you can read in an
+Verify it rather than trust it — it is one file of stdlib you can read in an
 afternoon:
 
 ```bash

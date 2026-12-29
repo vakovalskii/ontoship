@@ -3,7 +3,7 @@ node_type: reference
 title: GitMark ontology — a knowledge model over code
 service: _platform
 status: active
-description: "The OntoShip document model: node types, frontmatter properties, typed links, trust and lifecycle fields (OKF-compatible) and the lint invariants I1–I9."
+description: "The OntoShip document model: node types, frontmatter properties, typed links, trust and lifecycle fields (OKF-compatible) and the lint invariants I1–I12."
 updated: 2026-10-15
 tags: [ontology, palantir, okf, node-type, links, frontmatter, trust]
 links:
@@ -156,6 +156,17 @@ the import. Nested folders follow the same pair when they need their own rules.
 - **I9.** The entry point is `AGENTS.md` with a header (what the project is, the key rules)
   and a short tree linking `docs/README.md`; `CLAUDE.md`, if present, only imports it with a
   line `@AGENTS.md`. See [Entry point](#entry-point).
+- **I10.** No broken anchors: the heading behind `[x](#section)` / `[x](doc.md#section)` exists
+  (GitHub or GitLab slug rules, or an explicit `id`/`name`).
+- **I11.** Every doc under `docs/**` is reachable by links from the entry point (`AGENTS.md`,
+  `CLAUDE.md`, root `README.md`); a link to a folder counts as a link to its index. Unlike I3 it
+  sees islands of docs that link only to each other. Archived/deprecated docs are exempt.
+- **I12.** A built index matches its folder: the `gitmark:toc` block is what `gitmark toc` would
+  write, and no entry line outside the block repeats a file listed inside it (what `merge=union`
+  leaves behind).
+
+Every run also prints what was examined (`counters` in `--json`: docs, links, anchors, reachable,
+toc_blocks) — a check that looked at nothing must not look like a pass.
 
 ## Indexes, snapshots, debt
 
@@ -190,7 +201,7 @@ frontmatter. OntoShip reads OKF bundles as-is and adds what OKF deliberately lea
 | trust / lifecycle | `generated`, `verified`, `status`, `stale_after` | same fields; `stable` = `active` |
 | links | untyped, meaning in prose | **typed** (`documents`, `depends_on`, `supersedes`…) incl. doc → code |
 | folder index | `index.md` | `README.md` (`index.md` also accepted) |
-| validation | consumers must tolerate anything | `gitmark lint` invariants I1–I9 |
+| validation | consumers must tolerate anything | `gitmark lint` invariants I1–I12 |
 | search / query | out of scope | `gitmark search` (FTS5) + `gitmark query` (frontmatter) |
 
 ## Why this, not a wiki/Notion

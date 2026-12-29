@@ -84,6 +84,13 @@ write the import. `lint` checks it (I9). Full model: `docs/ontology.md` → Entr
   run `gitmark toc --write` after adding/renaming docs (the line comes from `title` + `description`).
 - `summary:` is read as `description`; a dated snapshot gets `status: frozen` and is not edited.
 
+## Keep it affordable
+
+- **Every task pays for the startup set**: `AGENTS.md`, what it imports with `@`, and rules
+  without `paths:`. Keep there only what is always needed; the rest is a link. Check with
+  `gitmark budget`.
+- **One decision, one doc**, with the options you rejected and why — otherwise they come back.
+
 ## When EDITING (UPDATE)
 
 - Meaning changed → bump `updated:` (and `generated.at` if an agent rewrote it).
@@ -98,16 +105,17 @@ write the import. `lint` checks it (I9). Full model: `docs/ontology.md` → Entr
 ## Always at the end
 
 ```bash
-python3 <plugin>/skills/kb-search/gitmark.py lint     # invariants I1–I9
-python3 <plugin>/skills/kb-search/gitmark.py lint --baseline origin/main   # KB with debt: only "did it grow?"
 python3 <plugin>/skills/kb-search/gitmark.py toc --write   # if folder READMEs use gitmark:toc blocks
+python3 <plugin>/skills/kb-search/gitmark.py lint     # invariants I1–I12
+python3 <plugin>/skills/kb-search/gitmark.py lint --baseline origin/main   # KB with debt: only "did it grow?"
 python3 <plugin>/skills/kb-search/gitmark.py secrets  # nothing token-shaped in the KB
 python3 <plugin>/skills/kb-search/gitmark.py index    # rebuild search
 python3 <plugin>/skills/kb-search/gitmark.py health   # optional: KB scorecard
 ```
 `lint` flags: missing/broken frontmatter, values outside vocabularies, orphans, broken
 links, folder without README, `supersedes` target still live, typed link to a missing
-code path, past `stale_after`. Fix until clean.
+code path, past `stale_after`, broken `#anchors`, docs unreachable from `AGENTS.md`, drifted
+indexes. Fix until clean — and read the counters line: zero examined is not a pass.
 
 ## Vocabularies (don't invent values)
 

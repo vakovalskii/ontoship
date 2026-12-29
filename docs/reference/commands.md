@@ -115,7 +115,8 @@ command is a thin `commands/*.md` definition that drives a skill or engine. Two 
 | `index` | rebuild `.gitmark/index.db` (chunks, frontmatter, typed links) |
 | `search "<q>" [--type --status --service]` | ranked, one result per file, with type/status/trust labels |
 | `query key=val … [--count-by key] [--fields …]` | structured questions over frontmatter, straight from md |
-| `lint [--json]` | ontology invariants I1–I9 |
+| `lint [--json]` | ontology invariants I1–I12 |
+| `budget [--baseline REF] [--json]` | bytes the KB puts into every task; fails on growth |
 | `lint --baseline <ref>` | ratchet: exit 1 only if findings grew vs `<ref>`, exit 2 if it could not compare |
 | `toc [--write]` | rebuild `<!-- gitmark:toc -->` blocks in folder READMEs from `title`/`description`; without `--write` — check |
 | `secrets [files…]` | token / key / password shapes in the KB (masked); exit 1 when found |

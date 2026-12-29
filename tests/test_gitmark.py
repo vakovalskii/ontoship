@@ -1,5 +1,7 @@
 """gitmark regression tests (stdlib unittest): python3 -m unittest discover -s tests"""
 import importlib.util
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -201,6 +203,261 @@ class Repo(unittest.TestCase):
         self.assertEqual(r["matched"], 1)
         r = g.cmd_query(self.root, ["links.supersedes~arch"], count_by="status")
         self.assertEqual(r["counts"], [("active", 1)])
+
+
+class LintGraph(unittest.TestCase):
+    """I10–I12 и счётчики: каждая проверка ловит своё и молчит, когда всё в порядке."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def lint(self, code, paths=None):
+        return [(i[2], i[3]) for i in g.cmd_lint(self.root, paths)["issues"] if i[1] == code]
+
+    # ── I10 ──
+    def test_slugs_github_and_gitlab(self):
+        for head, *anchors in [
+            ("Billing API", "billing-api"),
+            ("Что делать, если упало?", "что-делать-если-упало"),
+            ("Pay & refund", "pay--refund", "pay-refund"),                    # GitHub / GitLab
+            ("`acme_pay()` — retry", "acme_pay--retry", "acme_pay-retry"),
+            ("See [the **docs**](x.md#y) now", "see-the-docs-now"),
+            ("_Soft_ **hard** snake_case", "soft-hard-snake_case"),
+            ("Run `<svc>` in `a_b`", "run-svc-in-a_b"),
+            ("🚀 Launch", "-launch"), ("⚠️ Careful", "-careful"), (":rocket: Go", "-go"),
+            ("1.2 Setup", "12-setup"), ("2026", "2026", "anchor-2026"),
+            ("R&amp;D", "rd"), ('<a id="x"></a> Refunds', "-refunds", "refunds"),
+        ]:
+            for a in anchors:
+                self.assertIn(a, g.heading_slugs(head), head)
+        self.assertNotIn("billing", g.heading_slugs("Billing API"))
+
+    def test_anchors_ok(self):
+        write(self.root, "docs/billing guide.md", """\
+            # Billing
+            ## Setup
+            ## Setup
+            ## Setup
+            Setext head
+            -----------
+            > ### Quoted
+            <a id="Legacy"></a><h2 align="center">Html
+            head</h2>
+            ## Custom {#own-id}
+            """)
+        write(self.root, "docs/a.md", """\
+            # Оплата и возврат
+            [1](#оплата-и-возврат) [2](#%D0%BE%D0%BF%D0%BB%D0%B0%D1%82%D0%B0-%D0%B8-%D0%B2%D0%BE%D0%B7%D0%B2%D1%80%D0%B0%D1%82)
+            [3](billing%20guide.md#setup) [4](<billing guide.md#setup-1> "t") [5](/docs/billing%20guide.md#setup-2)
+            [6](billing%20guide.md#setext-head) [7](billing%20guide.md#quoted) [8](billing%20guide.md#legacy)
+            [9](billing%20guide.md#html-head) [10](billing%20guide.md#own-id)
+            """)
+        r = g.cmd_lint(self.root)
+        self.assertEqual([i for i in r["issues"] if i[1] == "I10"], [])
+        self.assertEqual(r["counters"]["anchors"], 10)
+
+    def test_anchors_broken(self):
+        write(self.root, "docs/b.md", "# B\n## Setup\n```sh\n# In code\n```\n~~~\n## Tilde\n~~~\n")
+        write(self.root, "docs/a.md", "# A\n[1](#nope) [2](b.md#setup-1) [3](b.md#in-code) [4](b.md#tilde)\n\n[r]: b.md#gone\n")
+        self.assertEqual([m.split("→ ")[1] for _, m in self.lint("I10")],
+                         ["#nope", "b.md#setup-1", "b.md#in-code", "b.md#tilde", "b.md#gone"])
+        self.assertTrue(all(i[0] == "WARN" for i in g.cmd_lint(self.root)["issues"] if i[1] == "I10"))
+        self.assertEqual(self.lint("I10", ["docs/b.md"]), [])               # пути ограничивают проверку
+
+    def test_anchors_not_ours(self):
+        write(self.root, "docs/b.md", "# B\n")
+        write(self.root, "docs/a.md", """\
+            # A
+            [line](b.md#L10) [range](b.md#L10-L20) [plain](b.md?plain=1#L3) [top](#top) [empty](#) [route](#/pay)
+            [code](../src/pay.py#nope) [url](https://acme.test/b.md#nope) [lost](gone/b.md#nope) [note](#fn-1)
+            `[x](#in-span)` <!-- [x](#in-comment) --> \\[x\\](#escaped)
+            ```
+            [x](#in-fence)
+            ```
+            """)
+        write(self.root, "src/notes.md", "# N\n[x](#outside-kb)\n")
+        r = g.cmd_lint(self.root)
+        self.assertEqual([i for i in r["issues"] if i[1] == "I10"], [])
+        self.assertEqual(r["counters"]["anchors"], 0)
+
+    # ── I11 ──
+    def test_reach_finds_island_that_is_not_an_orphan(self):
+        doc = "---\nnode_type: reference\nstatus: active\n---\n# T\n"
+        write(self.root, "AGENTS.md", "# Acme\n[docs](docs/README.md)\n")
+        write(self.root, "docs/README.md", "# Docs\n[ref](reference/)\n")
+        write(self.root, "docs/reference/README.md", "# Ref\n[a](a.md)\n")
+        write(self.root, "docs/reference/a.md", "---\nlinks:\n  depends_on: [typed.md]\n---\n# A\n")
+        write(self.root, "docs/reference/typed.md", doc)
+        write(self.root, "docs/reference/x.md", doc + "[y](y.md)\n")
+        write(self.root, "docs/reference/y.md", doc + "[x](x.md) [idx](README.md)\n")
+        write(self.root, "docs/reference/old.md", doc.replace("active", "archived"))
+        self.assertEqual(self.lint("I3"), [("docs/reference/old.md", "сирота — нет связей (ни in, ни out)")])
+        self.assertEqual([p for p, _ in self.lint("I11")], ["docs/reference/x.md", "docs/reference/y.md"])
+        self.assertEqual(g.cmd_lint(self.root)["counters"]["reachable"], 4)
+        self.assertEqual([p for p, _ in self.lint("I11", ["docs/reference/y.md"])], ["docs/reference/y.md"])
+
+    def test_reach_counts_every_doc_so_the_ratchet_sees_new_ones(self):
+        write(self.root, "README.md", "# Acme\n[docs](docs)\n")
+        write(self.root, "docs/README.md", "# Docs\n")
+        write(self.root, "docs/ops/README.md", "# Ops\n[a](a.md)\n")
+        write(self.root, "docs/ops/a.md", "# X\n")
+        self.assertEqual([p for p, _ in self.lint("I11")], ["docs/ops/README.md", "docs/ops/a.md"])
+
+    def test_reach_other_link_forms(self):
+        write(self.root, "CLAUDE.md", "@docs/rules.md\n")
+        write(self.root, "docs/rules.md", "# R\n[a][ref] <a href='b.md'>b</a> [![i](i.png)](c.md) [d [x]](my%20d.md#s)\n\n[ref]: a.md\n")
+        for rel in ("a", "b", "c", "my d"):
+            write(self.root, f"docs/{rel}.md", "# X\n")
+        self.assertEqual(self.lint("I11"), [])
+
+    def test_reach_skipped_without_entry(self):
+        write(self.root, "docs/a.md", "# A\n")
+        self.assertEqual(self.lint("I11"), [])
+        self.assertEqual(g.cmd_lint(self.root)["counters"]["reachable"], 0)
+
+    # ── I12 ──
+    TOC = "# Ops\n\n<!-- gitmark:toc -->\n<!-- /gitmark:toc -->\n"
+
+    def test_toc_drift_and_union_leftover(self):
+        write(self.root, "docs/ops/README.md", self.TOC)
+        write(self.root, "docs/ops/a.md", "# Restart\n")
+        self.assertEqual(len(self.lint("I12")), 1)                          # блок устарел
+        g.cmd_toc(self.root, write=True)
+        self.assertEqual(self.lint("I12"), [])
+        idx = self.root / "docs/ops/README.md"
+        idx.write_text(idx.read_text() + "- [Restart (old title)](./a.md) — x\n")
+        self.assertEqual(g.cmd_toc(self.root, write=True)["stale"], [])     # генератор её не видит
+        found = self.lint("I12")
+        self.assertEqual(len(found), 1)
+        self.assertIn("./a.md", found[0][1])
+        self.assertEqual(self.lint("I12", ["docs/ops/a.md"]), [])
+
+    def test_toc_write_never_eats_prose(self):
+        idx = self.root / "docs/ops/README.md"
+        write(self.root, "docs/ops/a.md", "# Restart\n")
+        text = "Use `<!-- gitmark:toc -->` here.\n\nKEEP\n\n```\n<!-- gitmark:toc -->\n```\n\n<!-- gitmark:toc -->\n<!-- /gitmark:toc -->\ntail\n"
+        write(self.root, "docs/ops/README.md", text)
+        g.cmd_toc(self.root, write=True)
+        self.assertEqual(idx.read_text(), text.replace("-->\n<!-- /", "-->\n- [Restart](a.md)\n<!-- /"))
+        self.assertEqual(self.lint("I12"), [])
+        half = "# Ops\n<!-- gitmark:toc -->\nKEEP\n"
+        write(self.root, "docs/ops/README.md", half)
+        self.assertEqual(len(g.cmd_toc(self.root, write=True)["broken"]), 1)
+        self.assertEqual(idx.read_text(), half)
+        self.assertEqual(len(self.lint("I12")), 1)
+
+    def test_examples_are_neither_anchors_nor_routes(self):
+        write(self.root, "AGENTS.md", "# Acme\n<!-- [a](docs/a.md) -->\n[b](docs/b.md)\n@docs/c.md\n")
+        write(self.root, "docs/a.md", "# A\n")
+        write(self.root, "docs/b.md", "# B\n<!--\n## Hidden\n-->\n`<a id=\"code\">`\n[1](#hidden) [2](#code)\n")
+        write(self.root, "docs/c.md", "# C\n@d.md\n")
+        write(self.root, "docs/d.md", "# D\n")
+        self.assertEqual([p for p, _ in self.lint("I11")], ["docs/a.md"])
+        self.assertEqual(len(self.lint("I10")), 2)
+        self.assertEqual(len(self.lint("I10", ["./docs/b.md"])), 2)
+        self.assertEqual(len(self.lint("I10", [str(self.root / "docs/b.md")])), 2)
+
+    def test_toc_no_false_alarm(self):
+        write(self.root, "docs/ops/a.md", "# Restart\n## Fast\n")
+        write(self.root, "docs/ops/README.md", self.TOC + """
+Start with [Restart](a.md).
+- [elsewhere](../b.md) — not in the block
+- [Fast restart](a.md#fast) — a section, not an entry
+- see [Restart](a.md) first
+```
+- [Restart](a.md)
+```
+""")
+        write(self.root, "docs/b.md", "# B\n")
+        write(self.root, "docs/README.md", "# How to\n`<!-- gitmark:toc -->` … `<!-- /gitmark:toc -->`\n")
+        write(self.root, "docs/other/README.md", "# No block\n- [B](../b.md)\n- [B](../b.md)\n")
+        g.cmd_toc(self.root, write=False)
+        idx = self.root / "docs/ops/README.md"
+        idx.write_text(g._toc_rebuild("docs/ops/README.md", idx.read_text(), g.toc_span(idx.read_text()), g.toc_entries(g.load_docs(self.root))))
+        r = g.cmd_lint(self.root)
+        self.assertEqual([i for i in r["issues"] if i[1] == "I12"], [])
+        self.assertEqual(r["counters"]["toc_blocks"], 1)
+
+    # ── счётчики ──
+    def test_counters_in_every_output(self):
+        run = lambda *a: subprocess.run([sys.executable, str(ROOT / "skills/kb-search/gitmark.py"), "--root",
+                                         str(self.root), "lint", *a], capture_output=True, text=True, encoding="utf-8",
+                                        env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        empty = run("--strict")
+        self.assertEqual(empty.returncode, 0)
+        self.assertIn("проверять нечего", empty.stdout)
+        self.assertIn("доков 0 · ссылок 0 · якорей 0 · достижимо от входа 0 · toc-блоков 0", empty.stdout)
+        write(self.root, "AGENTS.md", "# Acme\n[docs](docs/README.md)\n")
+        write(self.root, "docs/README.md", "# Docs\n[up](#docs)\n")
+        green = run()
+        self.assertIn("✓ чисто", green.stdout)
+        self.assertIn("доков 2 · ссылок 1 · якорей 1 · достижимо от входа 1 · toc-блоков 0", green.stdout)
+        data = json.loads(run("--json").stdout)
+        self.assertEqual(data["counters"], {"docs": 2, "links": 1, "anchors": 1, "reachable": 1, "toc_blocks": 0})
+        self.assertEqual({"errors", "warnings", "checked", "issues"} - set(data), set())
+
+
+class Budget(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        r = self.root = Path(self.tmp.name).resolve()
+        old, g.BUDGET = g.BUDGET, {"startup": 100, "doc": 300, "entry": 40}
+        self.addCleanup(setattr, g, "BUDGET", old)
+        write(r, "AGENTS.md", "# Acme\n[docs](docs/README.md)\n@docs/rules.md\n<!-- @docs/big.md -->\n~~~\n@docs/big.md\n~~~\n")
+        write(r, "CLAUDE.md", "@AGENTS.md\n")
+        write(r, "docs/rules.md", "# Rules\n@more.md\n")
+        write(r, "docs/more.md", "# More\n@rules.md\n")
+        write(r, "docs/README.md", "# Docs\n- [Other](other.md) — %s\n" % ("long " * 20))
+        write(r, "docs/big.md", "# Big\n" + "word " * 100)
+        write(r, ".claude/rules/scoped.md", "---\npaths: [src/**]\n---\n# Scoped\n")
+        write(r, ".claude/rules/always.md", "# Always\n")
+        subprocess.run(["git", "init", "-q", str(r)], check=True)
+        self.commit("base"); self.git("branch", "base")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *a):
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                       check=True, capture_output=True)
+
+    def commit(self, msg):
+        self.git("add", "-A"); self.git("commit", "-qm", msg)
+
+    def fails(self, ref="base"):
+        return sorted(g.cmd_budget(self.root, ref)["fail"])
+
+    def test_startup_set_follows_real_imports_only(self):
+        self.assertEqual({x for x, _ in g.always_loaded(self.root)},
+                         {"AGENTS.md", "CLAUDE.md", "docs/rules.md", "docs/more.md", ".claude/rules/always.md"})
+
+    def test_old_debt_does_not_block_growth_does(self):
+        self.assertEqual({k for k, _ in self.fails(None)}, {"startup", "doc", "entry"})
+        self.assertEqual(self.fails(), [])
+        write(self.root, "docs/rules.md", "# Rules\n@more.md\n" + "more\n" * 30)
+        self.assertEqual([k for k, _ in self.fails()], ["startup"])
+
+    def test_moved_is_not_grown_but_a_deletion_is_no_allowance(self):
+        self.git("mv", "docs/big.md", "docs/huge.md")
+        self.assertEqual(self.fails(), [])
+        (self.root / "docs/huge.md").unlink()
+        write(self.root, "docs/unrelated.md", "# New\n" + "text " * 80)
+        self.assertEqual(self.fails(), [("doc", "docs/unrelated.md")])
+
+    def test_not_compared_is_not_a_pass(self):
+        for ref in ("no-such-ref", ""):
+            self.assertIn("error", g.cmd_budget(self.root, ref))
+
+    def test_link_out_of_the_repo_does_not_break_comparison(self):
+        (self.root / "docs/out.md").symlink_to("/etc/hosts")
+        self.commit("link")
+        self.assertNotIn("error", g.cmd_budget(self.root, "HEAD"))
+        self.assertNotIn("error", g.cmd_lint_baseline(self.root, "HEAD"))
 
 
 if __name__ == "__main__":
