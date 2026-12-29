@@ -6,7 +6,7 @@ status: active
 updated: 2026-10-15
 tags: [commands, slash-commands, reference]
 links:
-  documents: [../../commands/kb.md, ../../commands/kb-map.md, ../../commands/doc.md, ../../commands/onto-doc.md, ../../commands/ship.md]
+  documents: [../../commands/kb.md, ../../commands/kb-map.md, ../../commands/doc.md, ../../commands/onto-doc.md, ../../plugins/ontoship-flow/commands/ship.md]
   relates_to: [../services/gitmark-cli/README.md, ../services/dev-flow/README.md]
 ---
 
@@ -17,17 +17,18 @@ command is a thin `commands/*.md` definition that drives a skill or engine. Two 
 
 - **KB curation & search** — `/kb`, `/kb-map`, `/doc`, `/onto-doc` — drive the GitMark
   CLI (`skills/kb-search/gitmark.py`) and the `kb-curate` ontology rules.
-- **Dev-flow** — `/ship` — drives the gated `dev-flow` pipeline from idea to production.
+- **Dev-flow** — `/ship`, in the separate `ontoship-flow` plugin — drives the gated `dev-flow` pipeline from idea to production.
 
 **For Qwen Code:** paths use `.qwen/skills/kb-search/gitmark.py`.
-**For Claude Code:** paths use `${CLAUDE_PLUGIN_ROOT}/skills/kb-search/gitmark.py`.
+**For Claude Code:** the project's copy `.claude/skills/kb-search/gitmark.py` if there is one,
+otherwise `${CLAUDE_PLUGIN_ROOT}/skills/kb-search/gitmark.py`.
 
 ## Summary
 
 | Command | What it does | Args | Drives |
 |---|---|---|---|
 | `/kb` | Search the project KB (all `.md`) and answer from the top hits; structural questions go to `query` | `<query>` (empty → stat + usage) | GitMark CLI `search` / `query` / `stat` / `index` |
-| `/kb-map` | Build a self-contained HTML map of the KB (tree + link graph) | `[output-path]` (default `docs-map.html`) | GitMark CLI `map` / `index` |
+| `/kb-map` | Build a self-contained HTML map of the KB (tree + link graph) | `[output-path]` (default `docs/docs-map.html`) | GitMark CLI `map` / `index` |
 | `/doc` | Compose or update **one** KB document per the ontology | `<topic>` | `kb-curate` skill + GitMark CLI |
 | `/onto-doc` | Build (or rebuild) the **whole** KB by fanning out curator agents | `[scope]` (empty → whole repo) | `kb-curate` skill via `Task` fan-out + GitMark CLI |
 | `/ship` | Take a feature/fix from idea to production through the gated pipeline | `<change description>` | `dev-flow` skill |
@@ -57,10 +58,10 @@ command is a thin `commands/*.md` definition that drives a skill or engine. Two 
 - **What it does:** generates a self-contained HTML map of the knowledge base — a
   collapsible tree, rendered markdown, and a force/radial link graph built from the typed
   links in frontmatter.
-- **Args:** `$ARGUMENTS` = output path. **Default `docs-map.html`** when omitted.
+- **Args:** `$ARGUMENTS` = output path. **Default `docs/docs-map.html`** when omitted.
 - **Behavior:**
   1. Refresh the index: `gitmark.py index`.
-  2. Build the map: `gitmark.py map -o "${ARGUMENTS:-docs-map.html}"`.
+  2. Build the map: `gitmark.py map -o "${ARGUMENTS:-docs/docs-map.html}"`.
   3. Report the output path and offer to `open <path>` or `serve` it.
 - **Drives:** GitMark CLI `map` (`kb-search` skill).
 
@@ -103,7 +104,7 @@ command is a thin `commands/*.md` definition that drives a skill or engine. Two 
      `docs/README.md`), `CLAUDE.md` = `@AGENTS.md` only (lint I9), `docs/README.md`
      is the master index, every folder has a README index.
   5. **Verify & derive** — `gitmark.py lint` (fix broken links/orphans/missing
-     frontmatter), then `gitmark.py index`, then `gitmark.py map -o docs-map.html`.
+     frontmatter), then `gitmark.py index`, then `gitmark.py map -o docs/docs-map.html`.
   6. **Report** — docs created/updated, coverage before→after, lint result, map path,
      areas needing a human decision.
 - **Drives:** `kb-curate` skill via `Task` fan-out + GitMark CLI. Wraps `gitmark:onto-doc`.
@@ -126,7 +127,7 @@ command is a thin `commands/*.md` definition that drives a skill or engine. Two 
 
 ## `/ship` — run the dev-flow
 
-- **Definition:** `commands/ship.md` · **Allowed tools:** none declared (uses default
+- **Definition:** `plugins/ontoship-flow/commands/ship.md` · **Allowed tools:** none declared (uses default
   toolset)
 - **What it does:** drives a feature/fix from idea to production through the gated
   OntoShip dev-flow pipeline.

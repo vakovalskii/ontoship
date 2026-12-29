@@ -145,10 +145,13 @@ the import. Nested folders follow the same pair when they need their own rules.
 
 ## Invariants (checked by `gitmark lint`)
 
-- **I1.** Every load-bearing doc has frontmatter with a valid `node_type`.
-- **I2.** `node_type`/`service`/`status` values are within their vocabularies.
+- **I1.** Every load-bearing doc has frontmatter with a valid `node_type`: docs in `reference/`, `ops/`,
+  `plans/`, `specs/`, `decisions/`, `adr/`, `services/`, and each `docs/services/<svc>/README.md`.
+- **I2.** `node_type`/`service`/`status` values are within their vocabularies. Without `vocab.service`
+  the services are the folders of `docs/services/`; if there is none, any folder under `docs/`.
 - **I3.** No orphans: a load-bearing doc has ≥1 incoming or outgoing link.
-- **I4.** No broken links (a markdown link to a missing file).
+- **I4.** No broken links: the file exists at that exact path. A file with the same name elsewhere is
+  only a hint in the message.
 - **I5.** Every `docs/**` folder has a `README.md` index.
 - **I6.** A `supersedes` target has `status: deprecated|archived`.
 - **I7.** A `documents`/`implemented_by` target (code path) exists.

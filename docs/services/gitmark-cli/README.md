@@ -35,7 +35,7 @@ auto-detection (see below); it precedes the subcommand. Defined in `main()`
 | `index [--force]` | (Re)build `.gitmark/index.db` — scans all `*.md`, chunks them, fills FTS tables + the `files`/`links`/`meta` tables. |
 | `search "<q>" [-k N] [--json]` | Search the index: bm25 ∪ trigram ∪ fuzzy. Prints `path:line › heading [via]` + snippet; `-k` caps results (default 8); `--json` for machine output. |
 | `map [-o OUT]` | Emit a single self-contained HTML file: collapsible tree + rendered markdown + radial link graph. Default out is `docs/docs-map.html`. |
-| `serve [-p PORT]` | Local `http.server` over `docs/` (falls back to repo root) to view the map. Default port 8799. |
+| `serve [-p PORT]` | Local HTTP server for the map file only, never the folder around it. Needs `map` first. Default port 8799. |
 | `stat` | Index statistics: files, folders/areas, chunks, links, bytes, trigram on/off. |
 | `lint [paths…] [--strict] [--baseline REF]` | Check the [ontology invariants](../../ontology.md) and print how much was examined. `--strict` exits 1 on any ERR; `--baseline` only on growth. |
 | `budget [--baseline REF] [--json]` | Bytes the KB costs: the startup set every task pays for (`AGENTS.md`, `CLAUDE.md`, their `@` imports, `.claude/rules` without `paths:`), oversized docs, fat index entries. |

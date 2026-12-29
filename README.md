@@ -75,7 +75,7 @@ No layer underneath needs a database, a schema or embeddings.
 | `search` | ranked per file: section bm25 + title/description bm25 + trigram substring + fuzzy (typos, Russian morphology), fused with RRF; `--type/--status/--service` filters; `--json` |
 | `query` | structured questions over frontmatter, straight from md: `query type=decision status!=deprecated`, `query type=plan --count-by service`, `query trust=unverified 'generated.by~claude'` |
 | `map` | self-contained **HTML**: collapsible tree + rendered markdown + a force/radial **graph** of links |
-| `serve` | tiny local HTTP server to view the map |
+| `serve` | tiny local HTTP server for the map file, and only for it |
 | `stat` | index/KB stats |
 | `lint` | *(optional)* ontology checks I1–I12: frontmatter, vocabularies, orphans, broken links, typed links to missing code, past `stale_after`, entry point (`AGENTS.md` + `@AGENTS.md`), broken `#anchors`, docs unreachable from the entry point, drifted indexes. Prints how much it examined |
 | `lint --baseline <ref>` | ratchet for a KB with debt: fails only if there are **more** findings than in `<ref>` |
@@ -86,8 +86,8 @@ No layer underneath needs a database, a schema or embeddings.
 | `health` | KB scorecard: typed %, description %, typed links, orphans, trust tiers, stale, duplicate docs |
 | `version` | — |
 
-OntoShip ships the **`gitmark`** plugin (KB + dev-flow) as a Claude Code marketplace:
-four skills and five commands.
+OntoShip is a Claude Code marketplace with two plugins: **`gitmark`**, the knowledge base, and
+**`ontoship-flow`**, the optional dev-flow (`dev-flow`, `dev-loop`, `/ship`).
 
 | skill | what |
 |---|---|
@@ -197,7 +197,32 @@ the index and the graph work the same — you just lose the one-keystroke `/kb`.
 ```text
 /plugin marketplace add vakovalskii/ontoship
 /plugin install gitmark@ontoship
+/plugin install ontoship-flow@ontoship   # optional: /ship, dev-flow, dev-loop
 ```
+
+Upgrading from 0.4: `/ship`, `dev-flow` and `dev-loop` moved to `ontoship-flow`, install it to keep
+them. `lint` got stricter about paths and missing frontmatter, so an old KB may show new findings;
+`lint --baseline <ref>` holds the line while you fix them.
+
+The plugin's advice is a default. A project's `AGENTS.md`, `docs/ontology.md` and rules win over it,
+and so does a project copy of `gitmark.py` in `.claude/skills/kb-search/`.
+
+To offer the plugin to everyone who opens a repo, put this in its `.claude/settings.json`:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "ontoship": {
+      "source": { "source": "git", "url": "https://github.com/vakovalskii/ontoship.git" },
+      "autoUpdate": true
+    }
+  },
+  "enabledPlugins": { "gitmark@ontoship": true }
+}
+```
+
+Codex installs the same marketplace: `codex plugin marketplace add <repo URL>`, then
+`codex plugin add gitmark@ontoship`; update with `codex plugin marketplace upgrade ontoship`.
 
 Or copy `skills/` and `commands/` into your repo's `.claude/`. That keeps it project-local,
 no marketplace needed.
@@ -236,7 +261,7 @@ python3 .qwen/skills/kb-search/gitmark.py search "your query"
 
 ### Slash commands
 
-All five slash commands work the same way:
+The slash commands work the same way (`/ship` is in `plugins/ontoship-flow/commands/`):
 - `/kb <query>` — search
 - `/kb-map` — HTML graph
 - `/doc <topic>` — one doc

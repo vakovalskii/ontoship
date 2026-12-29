@@ -402,6 +402,109 @@ Start with [Restart](a.md).
         self.assertEqual({"errors", "warnings", "checked", "issues"} - set(data), set())
 
 
+class StrictLint(unittest.TestCase):
+    """0.5: a link must resolve by its path, decisions and service overviews must be typed."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        write(self.root, "docs/services/billing/README.md", "---\nnode_type: service\nservice: billing\n---\n# Billing\n")
+        write(self.root, "docs/reference/arch.md", "---\nnode_type: reference\n---\n# Arch\n")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def found(self, rel):
+        return [(i[1], i[3]) for i in g.cmd_lint(self.root)["issues"] if i[2] == rel and i[1] in ("I1", "I2", "I4")]
+
+    def test_same_name_in_another_folder_is_a_broken_link(self):
+        write(self.root, "docs/ops/a.md", """\
+            ---
+            node_type: runbook
+            links:
+              depends_on: [gone/arch.md]
+            ---
+            [bad](removed/arch.md) [good](../reference/arch.md) [from root](/docs/reference/arch.md)
+            """)
+        found = self.found("docs/ops/a.md")
+        self.assertEqual([code for code, _ in found], ["I4", "I4"], found)
+        self.assertTrue(all("docs/reference/arch.md" in msg for _, msg in found), found)
+
+    def test_untyped_decisions_specs_and_overviews(self):
+        for rel in ("docs/adr/1.md", "docs/specs/1.md", "docs/services/api/README.md"):
+            write(self.root, rel, "# No header\n")
+            self.assertEqual([code for code, _ in self.found(rel)], ["I1"], rel)
+        write(self.root, "docs/services/README.md", "# Services\n")
+        self.assertEqual(self.found("docs/services/README.md"), [])
+
+    def test_service_is_a_folder_of_docs_services(self):
+        for svc, codes in (("billing", []), ("_platform", []), ("reference", ["I2"])):
+            write(self.root, "docs/ops/b.md", f"---\nnode_type: runbook\nservice: {svc}\n---\n[a](../reference/arch.md)\n")
+            self.assertEqual([code for code, _ in self.found("docs/ops/b.md")], codes, svc)
+
+
+class Map(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        write(self.root, "docs/README.md", "# Docs </script><script>alert(1)</script> __ROOTNAME__\n")
+        write(self.root, ".env", "SECRET=1\n")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def test_sanitizer(self):
+        clean = g.sanitize_html
+        for bad in ("<script>x()</script>", "<img src=x onerror=x()>", "<a href=\"java\nscript:x()\">a</a>",
+                    "<a href=' &#106;avascript:x()'>a</a>", "<svg onload=x()><a href=1>b</a></svg>",
+                    "<iframe src=//e></iframe>", "<style>*{}</style>", "<a href='data:text/html,x'>a</a>",
+                    "<scr<script>ipt>x()</script>", "<div style='x' onclick=x()>t</div>"):
+            out = clean(bad).lower()
+            for needle in ("<script", "onerror", "onload", "onclick", "javascript", "data:", "<iframe", "<style", "style=", "<svg"):
+                self.assertNotIn(needle, out, bad)
+        good = '<h2 id="a">T &amp; x</h2><p><a href="../b.md#c">l</a> <code>a&lt;b</code><br><img src="i.png" alt="q"></p>'
+        self.assertEqual(clean(good), good)
+        self.assertEqual(clean("<script>x</script><p>after</p>"), "<p>after</p>")
+
+    def test_document_text_cannot_leave_the_data_block(self):
+        out = self.root / "docs/docs-map.html"
+        g.cmd_map(self.root, out)
+        page = out.read_text(encoding="utf-8")
+        self.assertNotIn("<script>alert(1)", page)
+        self.assertEqual(page.count("</script>"), g._MAP_HTML.count("</script>"))
+        self.assertIn("__ROOTNAME__", page)       # the document's own words stay as written
+
+    def test_serve_gives_only_the_map(self):
+        import http.client
+        import threading
+        self.assertIsNone(g.map_server(self.root, 0))
+        write(self.root, "docs-map.html", "MAP")
+        with g.map_server(self.root, 0) as httpd:
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            try:
+                def get(path, host="127.0.0.1"):
+                    c = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+                    c.request("GET", path, headers={"Host": host})
+                    r = c.getresponse()
+                    return r.status, r.read()
+                self.assertEqual(get("/docs-map.html"), (200, b"MAP"))
+                self.assertEqual(get("/"), (200, b"MAP"))
+                for path in ("/.env", "/.git/config", "/docs/README.md", "/docs-map.html/../.env", "/%2eenv"):
+                    self.assertEqual(get(path)[0], 404, path)
+                self.assertEqual(get("/", host="evil.example")[0], 404)
+            finally:
+                httpd.shutdown()
+
+
+class Release(unittest.TestCase):
+    def test_versions_and_plugin_folders_agree(self):
+        market = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual([p["name"] for p in market["plugins"]], ["gitmark", "ontoship-flow"])
+        for entry in market["plugins"]:
+            manifest = json.loads((ROOT / entry["source"] / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual((manifest["name"], manifest["version"]), (entry["name"], g.VERSION))
+        self.assertFalse((ROOT / "commands/ship.md").exists())
+        self.assertEqual((ROOT / "skills/kb-search/gitmark.py").read_bytes(),
+                         (ROOT / ".qwen/skills/kb-search/gitmark.py").read_bytes())
+
+
 class Budget(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -1,0 +1,17 @@
+{
+  "name": "ontoship-flow",
+  "description": "The spec-driven dev-flow (/ship) and the one-model dev-loop, built on an OntoShip knowledge base.",
+  "version": "0.5.0",
+  "author": {
+    "name": "Valera Kovalskii",
+    "url": "https://github.com/vakovalskii"
+  },
+  "homepage": "https://github.com/vakovalskii/ontoship",
+  "repository": "https://github.com/vakovalskii/ontoship",
+  "license": "MIT",
+  "keywords": [
+    "dev-flow",
+    "spec-driven",
+    "claude-code"
+  ]
+}

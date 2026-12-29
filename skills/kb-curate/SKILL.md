@@ -11,11 +11,22 @@ Full model: `docs/ontology.md`. This skill is the operational checklist. Princip
 links — inspired by Palantir Foundry/Gotham, compatible with Google's Open Knowledge
 Format (OKF) frontmatter).
 
+## Project rules win
+
+This skill is the default for a project that has no rules of its own. Before writing, read the
+project's `AGENTS.md`, its `docs/ontology.md` if there is one, and its rules for `docs/`. When they
+differ from the text below, follow the project. That covers folder names (`docs/adr/` instead of
+`docs/decisions/`), the main branch, the language, how indexes are built, and which files an agent
+may not touch.
+
 ## Before writing — search, don't duplicate
 
+`gitmark.py` is the project's own copy in `.claude/skills/kb-search/` if it has one, otherwise the
+one in the `kb-search` skill of this plugin.
+
 ```bash
-python3 <plugin>/skills/kb-search/gitmark.py search "<topic>"
-python3 <plugin>/skills/kb-search/gitmark.py query type=<type> --fields path,title   # what exists
+python3 <path>/gitmark.py search "<topic>"
+python3 <path>/gitmark.py query type=<type> --fields path,title   # what exists
 ```
 If the topic already exists — **edit the existing doc**, don't create a second one.
 
@@ -56,12 +67,14 @@ If the topic already exists — **edit the existing doc**, don't create a second
 4. **Add ≥1 link** — to code (`documents`/`implemented_by`) or a sibling doc
    (`depends_on`/`relates_to`). No orphans. Paths are relative to the doc, or start with
    `/` for repo-root-relative (OKF style, stable when docs move).
-5. **Add a line to the folder's `README.md`** (its index): `- [Title](file.md) — description`.
+5. **Update the folder's `README.md`** (its index). If it has a `<!-- gitmark:toc -->` block, run
+   `gitmark.py toc --write` and add nothing by hand. Otherwise add `- [Title](file.md) — description`.
 
 ## Entry point — AGENTS.md, CLAUDE.md imports it
 
 `AGENTS.md` is read by Codex, Qwen Code, Cursor and others; Claude Code reads `CLAUDE.md`.
-Keep one source: rules in `AGENTS.md`, `CLAUDE.md` is only
+Keep one source: rules in `AGENTS.md`. If `CLAUDE.md` already has the line `@AGENTS.md`, leave it as
+it is, other imports next to it are fine. A new one is only
 
 ```markdown
 # CLAUDE.md
@@ -105,12 +118,12 @@ write the import. `lint` checks it (I9). Full model: `docs/ontology.md` → Entr
 ## Always at the end
 
 ```bash
-python3 <plugin>/skills/kb-search/gitmark.py toc --write   # if folder READMEs use gitmark:toc blocks
-python3 <plugin>/skills/kb-search/gitmark.py lint     # invariants I1–I12
-python3 <plugin>/skills/kb-search/gitmark.py lint --baseline origin/main   # KB with debt: only "did it grow?"
-python3 <plugin>/skills/kb-search/gitmark.py secrets  # nothing token-shaped in the KB
-python3 <plugin>/skills/kb-search/gitmark.py index    # rebuild search
-python3 <plugin>/skills/kb-search/gitmark.py health   # optional: KB scorecard
+python3 <path>/gitmark.py toc --write   # if folder READMEs use gitmark:toc blocks
+python3 <path>/gitmark.py lint     # invariants I1–I12
+python3 <path>/gitmark.py lint --baseline origin/<main>   # KB with debt: only "did it grow?"
+python3 <path>/gitmark.py secrets  # nothing token-shaped in the KB
+python3 <path>/gitmark.py index    # rebuild search
+python3 <path>/gitmark.py health   # optional: KB scorecard
 ```
 `lint` flags: missing/broken frontmatter, values outside vocabularies, orphans, broken
 links, folder without README, `supersedes` target still live, typed link to a missing
