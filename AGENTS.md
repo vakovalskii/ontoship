@@ -16,11 +16,11 @@ built on top of it.
 ```
 .claude-plugin/        marketplace.json + plugin.json (the gitmark plugin manifest)
 .qwen/skills/          the same skills for Qwen Code's native skill system
-commands/              slash commands: /kb /kb-map /doc /onto-doc /ship
+commands/              slash commands: /kb /kb-map /doc /onto-doc
 skills/
   kb-search/           the gitmark CLI engine (gitmark.py) + SKILL.md
   kb-curate/           rules for maintaining the KB as a typed ontology
-  dev-flow/            the gated ship pipeline
+plugins/ontoship-flow/ the second plugin: /ship, dev-flow, dev-loop
 docs/                  the knowledge base itself (this is the KB)
 ```
 
@@ -55,7 +55,8 @@ Every change, by a person or an agent, goes the same way. No direct pushes to `m
    cmp skills/kb-search/gitmark.py .qwen/skills/kb-search/gitmark.py   # the copy is in sync
    ```
 5. **Merge** once the tests pass and the review comments are resolved; delete the branch.
-   A new version also bumps `VERSION` and `plugin.json` and gets a GitHub release.
+   A change to a plugin bumps the version: `VERSION` and both `plugin.json` files. Installed plugins
+   update only when it changes. A release also gets a tag.
 
 This repo is public: no names, paths or numbers from private projects in code, commits,
 issues or PRs. Examples use invented names (`acme`, `billing`).

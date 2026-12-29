@@ -61,7 +61,7 @@ def _load_yaml():
             _yaml = None
     return _yaml
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 EXCLUDE_DIRS = {
     ".git", "node_modules", ".next", "dist", "build", "__pycache__",
@@ -170,8 +170,10 @@ def _nfc(s: str) -> str:
     return unicodedata.normalize("NFC", s)
 
 
-def resolve_link(src_rel: str, href: str, known: set) -> str | None:
-    """md-ссылка → путь известного дока. `/x.md` — от корня (OKF), иначе от папки src."""
+def resolve_link(src_rel: str, href: str, known: set, guess: bool = True) -> str | None:
+    """md-ссылка → путь известного дока. `/x.md` — от корня (OKF), иначе от папки src.
+    guess: нет такого пути — взять единственный файл с этим именем. Удобно для графа и поиска, но lint
+    зовёт без догадки: браузер и git-хостинг по такой ссылке дадут 404."""
     import posixpath
     href = _nfc(href.split("#")[0].strip().strip("<>"))
     if not href or not href.endswith(".md") or href.startswith(("http", "mailto:")):
@@ -184,6 +186,8 @@ def resolve_link(src_rel: str, href: str, known: set) -> str | None:
     for c in cands:
         if c in known:
             return c
+    if not guess:
+        return None
     base = Path(href).name
     hits = [r for r in known if r.endswith("/" + base) or r == base]
     return hits[0] if len(hits) == 1 else None
@@ -850,7 +854,8 @@ SERVICES = {"_platform"}
 STATUSES = {"active", "draft", "deprecated", "archived", "stable",   # stable — OKF
             "frozen"}                                               # снимок на дату: не правится, факт — в живом доке
 LOAD_BEARING = {"service", "reference", "runbook", "plan", "decision"}
-BEARING_DIRS = {"reference", "ops", "plans", "decisions", "services"}
+BEARING_DIRS = {"reference", "ops", "plans", "decisions", "services",
+                "adr", "specs"}                    # частые имена папок решений и планов
 CODE_DIRS = ("services", "apps", "packages", "libs", "modules")
 LINK_KEYS = {"documents", "depends_on", "supersedes", "relates_to",
              "implemented_by", "part_of"}
@@ -909,7 +914,10 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
     else:                                    # иначе — из папок docs/** и кода services|apps|packages/*
         services_vocab = set(SERVICES)
         docs_root = root / "docs"
-        if docs_root.exists():
+        svc_root = docs_root / "services"
+        if svc_root.is_dir():                # есть docs/services/ — сервисы названы его папками, а не любой папкой docs/
+            services_vocab |= {d.name for d in svc_root.iterdir() if d.is_dir()}
+        elif docs_root.exists():
             services_vocab |= {d.name for d in docs_root.rglob("*") if d.is_dir()}
         for top in CODE_DIRS:
             if (root / top).is_dir():
@@ -917,6 +925,10 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
     out_links, in_links, issues = {}, defaultdict(set), []
     sel = {_repo_path(root, p) for p in paths} if paths else None
     edges, n_links = {}, 0
+
+    def moved_hint(rel, href):
+        hit = resolve_link(rel, href, known)
+        return f" (похоже на {hit})" if hit else ""
 
     for rel, d in docs.items():
         edges[rel] = doc_edges(d, known)
@@ -933,8 +945,8 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
             if not h.split("#")[0].endswith(".md") or h.startswith(("http", "mailto:")):
                 continue
             n_links += 1
-            if not resolve_link(rel, h, known) and not _code_path_exists(root, rel, h):
-                issues.append(("ERR", "I4", rel, f"битая ссылка → {h}"))
+            if not resolve_link(rel, h, known, guess=False) and not _code_path_exists(root, rel, h):
+                issues.append(("ERR", "I4", rel, f"битая ссылка → {h}" + moved_hint(rel, h)))
 
     # README на каждую docs/-папку (I5)
     docs_dirs = {(root / rel).parent for rel in docs if rel.startswith("docs/")}
@@ -951,7 +963,9 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
         # I1 — несущий документ без frontmatter/типа
         parts = set(rel.split("/")[1:-1])
         if not fm or not nt:
-            if parts & BEARING_DIRS and Path(rel).name not in ("README.md", "index.md", "log.md"):
+            is_index = Path(rel).name in ("README.md", "index.md", "log.md")
+            overview = is_index and re.fullmatch(r"docs/services/[^/]+/(README|index)\.md", rel)   # это обзор сервиса
+            if parts & BEARING_DIRS and (not is_index or overview):
                 issues.append(("ERR", "I1", rel, "нет frontmatter с node_type"))
             continue
         # I2 — значения в словарях
@@ -967,6 +981,10 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
             n_links += "://" not in t
             if lt not in link_keys:
                 issues.append(("WARN", "I2", rel, f"тип связи '{lt}' вне словаря"))
+            # I4 — док по этому пути (а не просто файл с таким же именем в другой папке)
+            if t.split("#")[0].endswith(".md") and "://" not in t \
+                    and not resolve_link(rel, t, known, guess=False) and not _code_path_exists(root, rel, t):
+                issues.append(("ERR", "I4", rel, f"links.{lt} → {t} — нет такого дока" + moved_hint(rel, t)))
         # I3 — сироты (несущий тип без входящих/исходящих связей, в т.ч. на код)
         if nt in LOAD_BEARING and not out_links.get(rel) and not in_links.get(rel) and not fm_links(fm):
             issues.append(("WARN", "I3", rel, "сирота — нет связей (ни in, ни out)"))
@@ -975,10 +993,8 @@ def cmd_lint(root: Path, paths: list | None = None) -> dict:
             if lt == "supersedes" and kind == "doc":
                 if docs[dst]["meta"]["status"] not in ("deprecated", "archived"):
                     issues.append(("WARN", "I6", rel, f"supersedes {dst}, но он не deprecated/archived"))
-            # I4/I7 — цели типизированных связей
-            if kind == "code" and dst.endswith(".md") and not _code_path_exists(root, rel, dst):
-                issues.append(("ERR", "I4", rel, f"links.{lt} → {dst} — нет такого дока"))
-            elif kind == "code" and not _code_path_exists(root, rel, dst):
+            # I7 — цели типизированных связей в коде (доки — I4 выше)
+            if kind == "code" and not dst.split("#")[0].endswith(".md") and not _code_path_exists(root, rel, dst):
                 issues.append(("WARN", "I7", rel, f"links.{lt} → {dst} — путь не существует"))
         # I8 — просрочен
         if d["meta"]["stale"]:
@@ -1601,11 +1617,66 @@ def cmd_health(root: Path) -> dict:
 
 
 # ─────────────────────────── map (HTML обзор + граф) ───────────────────────────
+# В md можно вписать любой HTML, а карта показывает его через innerHTML. Остаётся только разметка из списка.
+SAFE_TAGS = set("""a abbr b blockquote br code dd del details div dl dt em h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p
+pre q s samp small span strong sub summary sup table tbody td tfoot th thead tr u ul var""".split())
+SAFE_ATTRS = {"href", "src", "alt", "title", "id", "class", "colspan", "rowspan", "align", "width", "height", "start", "open"}
+VOID_TAGS = {"br", "hr", "img"}
+DROP_TAGS = {"script", "style", "iframe", "object", "noscript", "template", "textarea", "title", "svg", "math"}
+
+
+def _safe_url(url: str) -> bool:
+    """Относительный путь, якорь, http(s) или mailto. Браузер выбрасывает из схемы пробелы и управляющие символы."""
+    m = re.match(r"([^/?#:]*):", re.sub(r"[\x00-\x20\x7f-\xa0]", "", url))
+    return not m or m.group(1).lower() in ("http", "https", "mailto")
+
+
+def sanitize_html(text: str) -> str:
+    import html as _html
+    from html.parser import HTMLParser
+
+    class Cleaner(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.out, self.drop = [], []
+
+        def handle_starttag(self, tag, attrs):
+            if self.drop or tag in DROP_TAGS:
+                if tag in DROP_TAGS:
+                    self.drop.append(tag)
+                return
+            if tag not in SAFE_TAGS:
+                return
+            keep = "".join(f' {k}="{_html.escape(v or "")}"' for k, v in attrs
+                           if k in SAFE_ATTRS and (k not in ("href", "src") or _safe_url(v or "")))
+            self.out.append(f"<{tag}{keep}>")
+
+        def handle_startendtag(self, tag, attrs):
+            if tag not in DROP_TAGS:
+                self.handle_starttag(tag, attrs)
+
+        def handle_endtag(self, tag):
+            if self.drop:
+                if tag in self.drop:
+                    del self.drop[self.drop.index(tag):]
+            elif tag in SAFE_TAGS and tag not in VOID_TAGS:
+                self.out.append(f"</{tag}>")
+
+        def handle_data(self, data):
+            if not self.drop:
+                self.out.append(_html.escape(data, quote=False))
+
+    c = Cleaner()
+    c.feed(text)
+    c.close()
+    return "".join(c.out)
+
+
 def cmd_map(root: Path, out: Path) -> dict:
     """Self-contained HTML: дерево + рендер md + радиальный граф от точки входа."""
     try:
         import markdown as _md
-        render = lambda t: _md.markdown(t, extensions=["extra", "sane_lists", "tables", "toc"], output_format="html5")
+        render = lambda t: sanitize_html(_md.markdown(t, extensions=["extra", "sane_lists", "tables", "toc"], output_format="html5"))
         pretty = True
     except Exception:
         import html as _html
@@ -1683,8 +1754,10 @@ def cmd_map(root: Path, out: Path) -> dict:
                       "refs": sum(1 for e in edges if e["kind"] == "ref"),
                       "bytes": sum(f["size"] for f in files.values()),
                       "maxlvl": maxlvl, "unreached": len(unreached), "pretty": pretty}}
-    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    html = _MAP_HTML.replace("__DATA__", payload).replace("__ROOTNAME__", root.name)
+    import html as _html
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")   # ни </script>, ни <!-- внутри скрипта
+    # имя — первым: иначе замена прошла бы и по тексту документов
+    html = _MAP_HTML.replace("__ROOTNAME__", _html.escape(root.name)).replace("__DATA__", payload)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8")
     return {"out": str(out), "files": len(files), "refs": data["stats"]["refs"],
@@ -1692,14 +1765,42 @@ def cmd_map(root: Path, out: Path) -> dict:
 
 
 # ─────────────────────────── serve ───────────────────────────
+def map_server(root: Path, port: int):
+    """HTTP-сервер ровно одного файла — карты. Папка не раздаётся: рядом с картой лежат .env, .git и код."""
+    import http.server
+    page = next((p for p in (root / "docs" / "docs-map.html", root / "docs-map.html") if p.is_file()), None)
+    if page is None:
+        return None
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _reply(self, body: bool):
+            # Чужой Host — это страница из интернета, которая навела своё имя на 127.0.0.1.
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+            ok = host in ("127.0.0.1", "localhost") and self.path.split("?")[0] in ("/", "/docs-map.html")
+            data = page.read_bytes() if ok else b"not found\n"
+            self.send_response(200 if ok else 404)
+            self.send_header("Content-Type", ("text/html" if ok else "text/plain") + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if body:
+                self.wfile.write(data)
+
+        def do_GET(self):
+            self._reply(True)
+
+        def do_HEAD(self):
+            self._reply(False)
+
+    return http.server.HTTPServer(("127.0.0.1", port), Handler)
+
+
 def cmd_serve(root: Path, port: int):
-    import http.server, socketserver, functools
-    docroot = root / "docs"
-    if not (docroot / "docs-map.html").exists():
-        docroot = root
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(docroot))
-    with socketserver.TCPServer(("127.0.0.1", port), handler) as httpd:
-        print(f"GitMark serve → http://127.0.0.1:{port}/docs-map.html  (Ctrl-C стоп)")
+    httpd = map_server(root, port)
+    if httpd is None:
+        print("карты нет — сначала `gitmark map`", file=sys.stderr)
+        sys.exit(2)
+    with httpd:
+        print(f"GitMark serve → http://127.0.0.1:{httpd.server_address[1]}/docs-map.html  (Ctrl-C стоп)")
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
@@ -1987,17 +2088,21 @@ const byArea={};DATA.nodes.filter(n=>n.kind==='doc').forEach(n=>{(byArea[n.area]
 const side=$('#side');
 Object.keys(byArea).sort().forEach(a=>{const items=byArea[a].sort((x,y)=>x.rel.localeCompare(y.rel));
  const g=document.createElement('div');g.className='grp';
- g.innerHTML='<span><span class="car">▸</span> <span style="color:'+COL[grp(a)]+'">'+a+'</span></span><span>'+items.length+'</span>';side.appendChild(g);
+ g.innerHTML='<span><span class="car">▸</span> <span style="color:'+COL[grp(a)]+'">'+esc(a)+'</span></span><span>'+items.length+'</span>';side.appendChild(g);
  const box=document.createElement('div');box.className='gbox hidden';  // свёрнуто по умолчанию
  items.forEach(n=>{const d=document.createElement('div');d.className='it';d.dataset.rel=n.rel;
   d.innerHTML=esc(n.label)+'<span class="p">'+esc(n.rel)+'</span>';d.onclick=()=>open(n.rel);box.appendChild(d);});side.appendChild(box);
  g.onclick=()=>{const h=box.classList.toggle('hidden');g.querySelector('.car').textContent=h?'▸':'▾';};});
+function target(from,href){const h=(href||'').split('#')[0];if(!h||/^[a-z][a-z0-9+.-]*:/i.test(h))return null;
+ const out=h[0]==='/'?[]:from.split('/').slice(0,-1);let p;try{p=decodeURIComponent(h);}catch(e){p=h;}
+ p.split('/').forEach(s=>{if(s==='..')out.pop();else if(s&&s!=='.')out.push(s);});
+ const r=out.join('/');return [r,(r?r+'/':'')+'README.md',(r?r+'/':'')+'index.md'].find(x=>Object.prototype.hasOwnProperty.call(F,x))||null;}
 function open(rel){const f=F[rel];if(!f)return;$('#mdbody').innerHTML=f.html;
  $('#crumb').innerHTML='<b>'+esc(f.area)+'</b> / '+esc(rel.split('/').pop())+' · '+(f.size/1024).toFixed(1)+' KB';
  document.querySelectorAll('.it').forEach(x=>x.classList.toggle('on',x.dataset.rel===rel));
  const act=document.querySelector('.it.on');if(act){const bx=act.parentElement;if(bx.classList.contains('hidden')){bx.classList.remove('hidden');const gg=bx.previousElementSibling,c=gg&&gg.querySelector('.car');if(c)c.textContent='▾';}}
- $('#mdbody').querySelectorAll('a[href]').forEach(an=>{const h=an.getAttribute('href');const b=(h||'').split('#')[0].split('/').pop();
-  const hit=Object.keys(F).filter(r=>r.endsWith('/'+b)||r===b);if(b&&b.endsWith('.md')&&hit.length===1){an.onclick=e=>{e.preventDefault();open(hit[0]);$('#doc').scrollTop=0;};}});
+ $('#mdbody').querySelectorAll('a[href]').forEach(an=>{const hit=target(rel,an.getAttribute('href'));
+  if(hit){an.onclick=e=>{e.preventDefault();open(hit);$('#doc').scrollTop=0;};}});
  $('#doc').scrollTop=0;}
 $('#search').oninput=e=>{const q=e.target.value.toLowerCase();
  document.querySelectorAll('.it').forEach(it=>{it.style.display=it.textContent.toLowerCase().includes(q)?'':'none';});
@@ -2036,7 +2141,7 @@ function legend(){const groups={};DATA.nodes.forEach(n=>{const g=grp(n.area);gro
  const rank=x=>x==='docs'?1:x==='root'?2:0;  // сервисы первыми, docs/root в конце
  const order=Object.keys(groups).sort((a,b)=>rank(a)-rank(b)||a.localeCompare(b));
  const lbl={docs:'docs/* (сквозное)',root:'корень/прочее'};
- $('#legend').innerHTML='<div class="row" style="color:#00ff88">● '+DATA.root+' = вход</div>'+
+ $('#legend').innerHTML='<div class="row" style="color:#00ff88">● '+esc(DATA.root)+' = вход</div>'+
   order.map(g=>'<div class="row"><span class="dot" style="background:'+colorOf(g)+'"></span>'+(lbl[g]||g)+' <span style="color:var(--muted)">'+groups[g]+'</span></div>').join('')+
   '<div class="row" style="color:var(--muted);margin-top:4px">кольцо = шагов от входа</div>';}
 function tw(mx,my){return{x:(mx-G.view.x)/G.view.k,y:(my-G.view.y)/G.view.k};}

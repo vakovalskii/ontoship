@@ -24,6 +24,7 @@ them as truth. See [ontology.md](ontology.md) for how documents are typed and li
 ## Decisions
 
 - [decisions/](decisions/README.md) — folder index
+- [plugin-split.md](decisions/plugin-split.md) — why the knowledge base and the dev-flow are separate plugins
 - [ontoship-positioning.md](decisions/ontoship-positioning.md) — what OntoShip is for (team experience-transfer for AI-agent dev)
 
 ## Services

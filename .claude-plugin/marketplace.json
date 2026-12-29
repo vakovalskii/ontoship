@@ -3,12 +3,17 @@
   "owner": {
     "name": "Valera Kovalskii"
   },
-  "description": "OntoShip — ontology-driven docs + spec-driven dev-flow for Claude Code.",
+  "description": "OntoShip — a typed markdown knowledge base for coding agents, plus an optional spec-driven dev-flow.",
   "plugins": [
     {
       "name": "gitmark",
       "source": ".",
-      "description": "md+README+git knowledge base: FTS5 search (bm25 + trigram/fuzzy), HTML+graph generation, code-ontology linter."
+      "description": "Knowledge base only: md+README+git with FTS5 search, HTML graph and ontology linter. Commands: /kb /kb-map /doc /onto-doc."
+    },
+    {
+      "name": "ontoship-flow",
+      "source": "./plugins/ontoship-flow",
+      "description": "Optional: the spec-driven dev-flow and dev-loop skills and /ship. Skip it if the project has its own release process."
     }
   ]
 }

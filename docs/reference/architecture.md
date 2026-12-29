@@ -7,7 +7,7 @@ updated: 2026-06-16
 tags: [architecture, overview, marketplace, plugin]
 links:
   documents: [../../.claude-plugin/marketplace.json, ../../.claude-plugin/plugin.json]
-  relates_to: [../../ontology.md, ../services/gitmark-cli/README.md, ../services/dev-flow/README.md, ../services/destructive-guard/README.md, commands.md]
+  relates_to: [../ontology.md, ../services/gitmark-cli/README.md, ../services/dev-flow/README.md, ../services/destructive-guard/README.md, commands.md]
 ---
 
 # OntoShip architecture
@@ -15,13 +15,14 @@ links:
 OntoShip is a **Claude Code marketplace** (`ontoship`) that ships **two plugins**:
 
 - **`gitmark`** — a markdown + git knowledge base with FTS5 search, a self-contained
-  HTML graph, an ontology linter, *and* the spec-driven **dev-flow** built on top of it.
-- **`destructive-guard`** — a `PreToolUse` Bash safety hook that intercepts destructive
-  commands and forces a y/n confirmation.
+  HTML graph and an ontology linter.
+- **`ontoship-flow`** — optional: the spec-driven **dev-flow** (`/ship`) and `dev-loop`. A project
+  with its own release process installs only `gitmark`.
 
 The marketplace manifest (`.claude-plugin/marketplace.json`) registers both; the root
-`.claude-plugin/plugin.json` defines the `gitmark` plugin, and
-`destructive-guard/.claude-plugin/plugin.json` defines the guard.
+`.claude-plugin/plugin.json` defines `gitmark`, `plugins/ontoship-flow/.claude-plugin/plugin.json`
+defines the flow. Why they are apart: [plugin-split](../decisions/plugin-split.md).
+`destructive-guard` lives in its own repo.
 
 ## Core principle: md+git is the source of truth
 
@@ -49,16 +50,11 @@ ontoship/
 │  ├─ kb.md        (/kb)       search the KB
 │  ├─ kb-map.md    (/kb-map)   build the HTML graph
 │  ├─ doc.md       (/doc)      compose/update ONE doc
-│  ├─ onto-doc.md  (/onto-doc) build the WHOLE KB (fan-out curators)
-│  └─ ship.md      (/ship)     run the dev-flow
+│  └─ onto-doc.md  (/onto-doc) build the WHOLE KB (fan-out curators)
 ├─ skills/                    ← the capabilities the commands invoke
 │  ├─ kb-search/  SKILL.md + gitmark.py   ← the CLI engine (zero-dep, stdlib)
-│  ├─ kb-curate/  SKILL.md                ← curation / ontology rules
-│  └─ dev-flow/   SKILL.md                ← the ship pipeline
-├─ destructive-guard/         ← the second plugin
-│  ├─ .claude-plugin/plugin.json
-│  ├─ hooks/                  ← the PreToolUse Bash hook
-│  └─ tests/
+│  └─ kb-curate/  SKILL.md                ← curation / ontology rules
+├─ plugins/ontoship-flow/     ← the second plugin: /ship, dev-flow, dev-loop
 └─ docs/                      ← the KB itself (dogfooded)
    ├─ ontology.md             ← the knowledge model (types, links, invariants)
    ├─ services/               ← per-component READMEs (gitmark-cli, dev-flow, …)
@@ -87,7 +83,7 @@ A user types a slash command; the command delegates to a skill; the skill calls 
   Python-stdlib CLI (`index`, `search`, `map`, `serve`, `stat`, `lint`, `version`).
   `/kb` and `/kb-map` are thin wrappers over it.
 - **`kb-curate`** holds the curation rules derived from
-  [`ontology.md`](../../ontology.md) — what `node_type` a doc gets, where it lives, its
+  [`ontology.md`](../ontology.md) — what `node_type` a doc gets, where it lives, its
   frontmatter and typed links. `/doc` wraps it for one doc; `/onto-doc` fans out a
   `kb-curate` curator agent per area to build the whole KB, then lints + indexes + maps.
 - **`dev-flow`** is the spec-driven loop (`/ship`): research → tasks → goal → spec (written
@@ -101,7 +97,7 @@ A user types a slash command; the command delegates to a skill; the skill calls 
 
 ## See also
 
-- [`ontology.md`](../../ontology.md) — the knowledge model (object types, typed links, invariants).
+- [`ontology.md`](../ontology.md) — the knowledge model (object types, typed links, invariants).
 - [`commands.md`](commands.md) — the slash-command reference.
 - Per-component detail: [gitmark CLI](../services/gitmark-cli/README.md) ·
   [dev-flow](../services/dev-flow/README.md) ·
